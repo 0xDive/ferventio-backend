@@ -56,4 +56,3 @@ const (
 	maxAuditRecords            = domain.MaxAuditRecords
 	maxSettingsSyncHistory     = domain.MaxSettingsSyncHistory
 )
-
