@@ -14,6 +14,7 @@ import (
 
 	"reflect"
 
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -76,9 +77,9 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 	if err := store.PutHandoff("handoff", authHandoffRecord{
 		CredentialID:   "credential",
 		InstallationID: "installation",
-		DeviceHash:     hashSecret("device-secret-that-is-long-enough-000000"),
+		DeviceHash:     security.HashSecret("device-secret-that-is-long-enough-000000"),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret("state"),
+		StateHash:      security.HashSecret("state"),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
@@ -238,9 +239,9 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	if err := store.PutHandoff("handoff-reserve", authHandoffRecord{
 		CredentialID:   "credential-reserve",
 		InstallationID: "installation",
-		DeviceHash:     hashSecret("device-secret-that-is-long-enough-000000"),
+		DeviceHash:     security.HashSecret("device-secret-that-is-long-enough-000000"),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret("state"),
+		StateHash:      security.HashSecret("state"),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {

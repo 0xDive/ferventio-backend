@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type mobileAuthStartRequest struct {
@@ -70,7 +72,7 @@ func (s *Server) startMobileAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	state, err := randomToken("fs1_", 32)
+	state, err := security.RandomToken("fs1_", 32)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create OAuth state")
 		return
@@ -79,7 +81,7 @@ func (s *Server) startMobileAuth(w http.ResponseWriter, r *http.Request) {
 	expiresAt := now.Add(s.cfg.AuthStateTTL)
 	if err := s.authStore.PutPending(state, pendingAuthRecord{
 		InstallationID: request.InstallationID,
-		DeviceHash:     hashSecret(request.DeviceSecret),
+		DeviceHash:     security.HashSecret(request.DeviceSecret),
 		AppCallbackURI: request.AppCallbackURI,
 		CreatedAt:      now,
 		ExpiresAt:      expiresAt,
@@ -151,7 +153,7 @@ func (s *Server) twitchOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		s.renderAppReturn(w, pending.AppCallbackURI, state, "", "oauth_exchange_failed")
 		return
 	}
-	handoffCode, err := randomToken("fh1_", 32)
+	handoffCode, err := security.RandomToken("fh1_", 32)
 	if err != nil {
 		s.renderAppReturn(w, pending.AppCallbackURI, state, "", "server_random_failed")
 		return
@@ -162,7 +164,7 @@ func (s *Server) twitchOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		InstallationID: pending.InstallationID,
 		DeviceHash:     pending.DeviceHash,
 		AppCallbackURI: pending.AppCallbackURI,
-		StateHash:      hashSecret(state),
+		StateHash:      security.HashSecret(state),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(s.cfg.AuthHandoffTTL),
 	}); err != nil {

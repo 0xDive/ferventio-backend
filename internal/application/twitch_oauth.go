@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 var (
@@ -95,7 +97,7 @@ func (c *twitchOAuthClient) exchangeCode(ctx context.Context, code string) (auth
 	if err := ensureScopes(validation.Scopes, c.cfg.AuthScopes); err != nil {
 		return authCredential{}, err
 	}
-	id, err := randomToken("fc1_", 24)
+	id, err := security.RandomToken("fc1_", 24)
 	if err != nil {
 		return authCredential{}, err
 	}

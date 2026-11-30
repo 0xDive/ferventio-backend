@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type PushSender interface {
@@ -383,7 +384,7 @@ func (s *Server) selfTest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.AdminToken == "" || !secureEqual(bearerToken(r), s.cfg.AdminToken) {
+	if s.cfg.AdminToken == "" || !security.EqualSecret(bearerToken(r), s.cfg.AdminToken) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -476,7 +477,7 @@ func validateRegistration(registration Registration) error {
 			if registration.Endpoint == "" || registration.P256DH == "" || registration.Auth == "" {
 				return errors.New("endpoint, p256dh and auth are required for UnifiedPush")
 			}
-			if err := validatePublicHTTPSURL(registration.Endpoint); err != nil {
+			if err := security.ValidatePublicHTTPSURL(registration.Endpoint); err != nil {
 				return errors.New("UnifiedPush endpoint must be a public HTTPS URL")
 			}
 		case "embedded_socket":
@@ -528,7 +529,7 @@ func normalizeNotificationChannelRules(
 	if len(allowed) == 0 {
 		return nil
 	}
-	result := make(map[string][]string, minInt(len(value), 100))
+	result := make(map[string][]string, min(len(value), 100))
 	for rawChannelID, rawRules := range value {
 		channelID, ok := allowed[strings.ToLower(strings.TrimSpace(rawChannelID))]
 		if !ok {
@@ -562,7 +563,7 @@ func normalizeNotificationChannelMutedUntilEpochMillis(
 	if len(allowed) == 0 {
 		return nil
 	}
-	result := make(map[string]int64, minInt(len(value), 100))
+	result := make(map[string]int64, min(len(value), 100))
 	for rawChannelID, mutedUntilEpochMillis := range value {
 		channelID, ok := allowed[strings.ToLower(strings.TrimSpace(rawChannelID))]
 		if !ok || mutedUntilEpochMillis <= 0 {
@@ -581,7 +582,7 @@ func normalizeNotificationChannelMutedUntilEpochMillis(
 
 func normalizeLimitedStrings(values []string, maxItems, maxLength int) []string {
 	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, minInt(len(values), maxItems))
+	result := make([]string, 0, min(len(values), maxItems))
 	for _, value := range values {
 		value = strings.TrimSpace(value)
 		if value == "" || len(value) > maxLength {
@@ -626,13 +627,6 @@ func bearerToken(r *http.Request) string {
 		return ""
 	}
 	return strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))
-}
-
-func secureEqual(left, right string) bool {
-	if len(left) != len(right) || len(left) == 0 {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -728,7 +722,7 @@ func (s *Server) adminAuditLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.AdminToken == "" || !secureEqual(bearerToken(r), s.cfg.AdminToken) {
+	if s.cfg.AdminToken == "" || !security.EqualSecret(bearerToken(r), s.cfg.AdminToken) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return false
 	}

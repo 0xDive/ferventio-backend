@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -75,9 +76,9 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 	if err := store.PutCredentialAndHandoff(newCredential, code, authHandoffRecord{
 		CredentialID:   newCredential.ID,
 		InstallationID: installationID,
-		DeviceHash:     hashSecret(deviceSecret),
+		DeviceHash:     security.HashSecret(deviceSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret(state),
+		StateHash:      security.HashSecret(state),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
@@ -180,9 +181,9 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	if err := store.PutCredentialAndHandoff(newCredential, code, authHandoffRecord{
 		CredentialID:   newCredential.ID,
 		InstallationID: installationID,
-		DeviceHash:     hashSecret(deviceSecret),
+		DeviceHash:     security.HashSecret(deviceSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret(state),
+		StateHash:      security.HashSecret(state),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {

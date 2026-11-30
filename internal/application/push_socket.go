@@ -547,7 +547,7 @@ func (s *Server) flushPending(installationID string) {
 
 func (s *Server) flushPendingInstallations(ctx context.Context) {
 	registrations := s.store.List()
-	workerCount := minInt(deliveryWorkerConcurrency, len(registrations))
+	workerCount := min(deliveryWorkerConcurrency, len(registrations))
 	if workerCount == 0 {
 		return
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 func (s *Server) deliverToRegistration(
@@ -14,7 +16,7 @@ func (s *Server) deliverToRegistration(
 ) error {
 	now := time.Now().UTC()
 	if notification.EventID == "" {
-		eventID, err := randomToken("pe_", 18)
+		eventID, err := security.RandomToken("pe_", 18)
 		if err != nil {
 			return fmt.Errorf("create event id: %w", err)
 		}
@@ -26,7 +28,7 @@ func (s *Server) deliverToRegistration(
 	if notification.CreatedAtEpochMillis == 0 {
 		notification.CreatedAtEpochMillis = now.UnixMilli()
 	}
-	deliveryID, err := randomToken("pd_", 18)
+	deliveryID, err := security.RandomToken("pd_", 18)
 	if err != nil {
 		return fmt.Errorf("create delivery id: %w", err)
 	}

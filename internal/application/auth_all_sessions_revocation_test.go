@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -106,7 +107,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	}
 	if err := authStore.PutPending("pending-a", pendingAuthRecord{
 		InstallationID: installA2,
-		DeviceHash:     hashSecret(secretA2),
+		DeviceHash:     security.HashSecret(secretA2),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),

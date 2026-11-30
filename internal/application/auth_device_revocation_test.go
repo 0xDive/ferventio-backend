@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -62,7 +63,7 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	}
 	if err := authStore.PutPending("pending-target", pendingAuthRecord{
 		InstallationID: targetInstallation,
-		DeviceHash:     hashSecret(targetSecret),
+		DeviceHash:     security.HashSecret(targetSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
@@ -74,9 +75,9 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	if err := authStore.PutCredentialAndHandoff(handoffCredential, "handoff-target", authHandoffRecord{
 		CredentialID:   handoffCredential.ID,
 		InstallationID: targetInstallation,
-		DeviceHash:     hashSecret(targetSecret),
+		DeviceHash:     security.HashSecret(targetSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret("state-target"),
+		StateHash:      security.HashSecret("state-target"),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
