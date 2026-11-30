@@ -13,10 +13,17 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
+type authState struct {
+	Credentials map[string]domain.AuthCredentialRecord
+	Sessions    map[string]domain.AuthSessionRecord
+	Pending     map[string]domain.PendingAuthRecord
+	Handoffs    map[string]domain.AuthHandoffRecord
+}
+
 type AuthStore struct {
 	mu    sync.RWMutex
 	aead  cipher.AEAD
-	state domain.AuthDiskState
+	state authState
 }
 
 var _ domain.AuthRepository = (*AuthStore)(nil)
@@ -33,8 +40,7 @@ func NewAuthStore(base64Key string) (*AuthStore, error) {
 	}
 	return &AuthStore{
 		aead: aead,
-		state: domain.AuthDiskState{
-			Version:     1,
+		state: authState{
 			Credentials: map[string]domain.AuthCredentialRecord{},
 			Sessions:    map[string]domain.AuthSessionRecord{},
 			Pending:     map[string]domain.PendingAuthRecord{},

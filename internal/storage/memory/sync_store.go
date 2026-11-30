@@ -10,9 +10,14 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
+type settingsSyncUserState struct {
+	Current *domain.SettingsSyncSnapshot
+	History []domain.SettingsSyncSnapshot
+}
+
 type SettingsSyncStore struct {
 	mu    sync.RWMutex
-	state domain.SettingsSyncDiskState
+	users map[string]settingsSyncUserState
 }
 
 var _ domain.SettingsSyncRepository = (*SettingsSyncStore)(nil)
@@ -20,17 +25,14 @@ var _ domain.SettingsSyncRepository = (*SettingsSyncStore)(nil)
 // NewSettingsSyncStore creates an isolated in-memory settings repository.
 func NewSettingsSyncStore() *SettingsSyncStore {
 	return &SettingsSyncStore{
-		state: domain.SettingsSyncDiskState{
-			Version: 1,
-			Users:   map[string]domain.SettingsSyncUserState{},
-		},
+		users: make(map[string]settingsSyncUserState),
 	}
 }
 
 func (s *SettingsSyncStore) Current(userID string) (domain.SettingsSyncSnapshot, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	state, ok := s.state.Users[userID]
+	state, ok := s.users[userID]
 	if !ok || state.Current == nil {
 		return domain.SettingsSyncSnapshot{}, false
 	}
@@ -60,7 +62,7 @@ func (s *SettingsSyncStore) putLocked(
 	contentHash string,
 	payload json.RawMessage,
 ) (domain.SettingsSyncSnapshot, error) {
-	userState := s.state.Users[userID]
+	userState := s.users[userID]
 	currentRevision := int64(0)
 	if userState.Current != nil {
 		currentRevision = userState.Current.Revision
@@ -88,7 +90,7 @@ func (s *SettingsSyncStore) appendRevisionLocked(
 	userID, installationID, appVersion, contentHash string,
 	payload json.RawMessage,
 ) domain.SettingsSyncSnapshot {
-	userState := s.state.Users[userID]
+	userState := s.users[userID]
 	currentRevision := int64(0)
 	if userState.Current != nil {
 		currentRevision = userState.Current.Revision
@@ -109,14 +111,14 @@ func (s *SettingsSyncStore) appendRevisionLocked(
 		}
 	}
 	userState.Current = &next
-	s.state.Users[userID] = userState
+	s.users[userID] = userState
 	return cloneSettingsSyncSnapshot(next)
 }
 
 func (s *SettingsSyncStore) History(userID string) []domain.SettingsSyncSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	userState, ok := s.state.Users[userID]
+	userState, ok := s.users[userID]
 	if !ok {
 		return nil
 	}
@@ -139,7 +141,7 @@ func (s *SettingsSyncStore) Restore(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	userState, ok := s.state.Users[userID]
+	userState, ok := s.users[userID]
 	if !ok {
 		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncRevisionNotFound
 	}

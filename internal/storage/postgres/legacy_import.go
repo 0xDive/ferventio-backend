@@ -15,6 +15,38 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
+// Legacy file envelopes belong to this importer; their JSON keys are kept stable.
+type legacyAuthState struct {
+	Version     int                                    `json:"version"`
+	Credentials map[string]domain.AuthCredentialRecord `json:"credentials"`
+	Sessions    map[string]domain.AuthSessionRecord    `json:"sessions"`
+	Pending     map[string]domain.PendingAuthRecord    `json:"pending"`
+	Handoffs    map[string]domain.AuthHandoffRecord    `json:"handoffs"`
+}
+
+type legacyDeliveryState struct {
+	Version       int                                        `json:"version"`
+	Records       map[string]domain.DeliveryRecord           `json:"records"`
+	Seen          map[string]time.Time                       `json:"seenEventSubMessages"`
+	EventSubInbox map[string]domain.EventSubInboxRecord      `json:"eventSubInbox,omitempty"`
+	ChannelStates map[string]domain.ChannelNotificationState `json:"channelStates,omitempty"`
+}
+
+type legacyAuditState struct {
+	Version int                  `json:"version"`
+	Records []domain.AuditRecord `json:"records"`
+}
+
+type legacySettingsUserState struct {
+	Current *domain.SettingsSyncSnapshot  `json:"current,omitempty"`
+	History []domain.SettingsSyncSnapshot `json:"history,omitempty"`
+}
+
+type legacySettingsState struct {
+	Version int                                `json:"version"`
+	Users   map[string]legacySettingsUserState `json:"users"`
+}
+
 // LegacyImportReport summarizes a one-time import from the pre-PostgreSQL backend.
 type LegacyImportReport struct {
 	Registrations     int `json:"registrations"`
@@ -130,7 +162,7 @@ func importLegacyRegistrations(ctx context.Context, tx databaseExecutor, path st
 }
 
 func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *PostgresStorage, path string, report *LegacyImportReport) error {
-	var state domain.AuthDiskState
+	var state legacyAuthState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -226,7 +258,7 @@ func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *Postgre
 }
 
 func importLegacyDeliveries(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state domain.DeliveryDiskState
+	var state legacyDeliveryState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -329,7 +361,7 @@ func importLegacyDeliveries(ctx context.Context, tx databaseExecutor, path strin
 }
 
 func importLegacyAudit(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state domain.AuditDiskState
+	var state legacyAuditState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -362,7 +394,7 @@ func importLegacyAudit(ctx context.Context, tx databaseExecutor, path string, re
 }
 
 func importLegacySettings(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state domain.SettingsSyncDiskState
+	var state legacySettingsState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err

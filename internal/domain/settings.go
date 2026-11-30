@@ -21,13 +21,3 @@ type SettingsSyncSnapshot struct {
 	ContentHash             string          `json:"contentHash"`
 	Payload                 json.RawMessage `json:"payload"`
 }
-
-type SettingsSyncUserState struct {
-	Current *SettingsSyncSnapshot  `json:"current,omitempty"`
-	History []SettingsSyncSnapshot `json:"history,omitempty"`
-}
-
-type SettingsSyncDiskState struct {
-	Version int                              `json:"version"`
-	Users   map[string]SettingsSyncUserState `json:"users"`
-}

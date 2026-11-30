@@ -10,9 +10,16 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
+type deliveryState struct {
+	Records       map[string]domain.DeliveryRecord
+	Seen          map[string]time.Time
+	EventSubInbox map[string]domain.EventSubInboxRecord
+	ChannelStates map[string]domain.ChannelNotificationState
+}
+
 type DeliveryStore struct {
 	mu    sync.RWMutex
-	state domain.DeliveryDiskState
+	state deliveryState
 }
 
 var _ domain.DeliveryRepository = (*DeliveryStore)(nil)
@@ -20,8 +27,7 @@ var _ domain.DeliveryRepository = (*DeliveryStore)(nil)
 // NewDeliveryStore creates an isolated in-memory delivery repository.
 func NewDeliveryStore() *DeliveryStore {
 	return &DeliveryStore{
-		state: domain.DeliveryDiskState{
-			Version:       1,
+		state: deliveryState{
 			Records:       map[string]domain.DeliveryRecord{},
 			Seen:          map[string]time.Time{},
 			EventSubInbox: map[string]domain.EventSubInboxRecord{},

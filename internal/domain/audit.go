@@ -19,11 +19,6 @@ type AuditRecord struct {
 	Detail         string    `json:"detail,omitempty"`
 }
 
-type AuditDiskState struct {
-	Version int           `json:"version"`
-	Records []AuditRecord `json:"records"`
-}
-
 // NormalizeAuditRecord applies the durable audit text contract to new
 // records. Both repositories use the same Unicode-aware field bounds.
 // Legacy imports intentionally preserve their historical record format.
