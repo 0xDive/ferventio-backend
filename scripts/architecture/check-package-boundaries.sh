@@ -34,6 +34,13 @@ if ! grep -F 'GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase-service-acco
   fail "FCM credential path must match the mounted secret target"
 fi
 
+# go.mod owns the toolchain pin; the container builder must use the same release.
+toolchain="$(awk '$1 == "toolchain" { print $2 }' go.mod)"
+docker_toolchain="$(sed -n 's/^FROM golang:\([0-9][0-9.]*\)-[^ ]* AS build$/go\1/p' Dockerfile)"
+if [ -z "$toolchain" ] || [ "$toolchain" != "$docker_toolchain" ]; then
+  fail "Docker build Go version must match the go.mod toolchain directive"
+fi
+
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi
