@@ -10,20 +10,8 @@ fail() {
   failed=1
 }
 
-for package in domain config push security storage; do
-  path="internal/$package"
-  [ -d "$path" ] || continue
-  if grep -R --include='*.go' -n 'github.com/0xDive/ferventio-backend/internal/application' "$path" >/dev/null 2>&1; then
-    fail "$path imports internal/application; adapters and domain must not depend on orchestration"
-  fi
-done
-
-if grep -R --include='*.go' --exclude='*_test.go' -n 'internal/storage/memory' cmd internal >/dev/null 2>&1; then
-  fail "non-test Go code imports the in-memory test adapter"
-fi
-
-if ! grep -R --include='*.go' -n 'storage/postgres' cmd/ferventio-backend >/dev/null 2>&1; then
-  fail "production composition root does not wire PostgreSQL storage"
+if ! go run ./scripts/architecture; then
+  failed=1
 fi
 
 if find internal/application -type f -name '*.sql' -print | grep -q .; then
