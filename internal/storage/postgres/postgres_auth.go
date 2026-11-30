@@ -558,7 +558,7 @@ func (s *PostgresStorage) RevokeInstallation(installationID, deviceSecret string
 	return removedSessions, nil
 }
 
-func (s *PostgresStorage) domain.AccountRevocationTargets(userID string) (domain.AccountRevocationTargets, error) {
+func (s *PostgresStorage) AccountRevocationTargets(userID string) (domain.AccountRevocationTargets, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	userID = strings.TrimSpace(userID)
