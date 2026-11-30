@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/domain"
@@ -10,13 +9,7 @@ import (
 )
 
 func (s *PostgresStorage) Append(record domain.AuditRecord) error {
-	record.Action = truncateAuditText(record.Action, 128)
-	record.Status = truncateAuditText(record.Status, 64)
-	record.InstallationID = truncateAuditText(record.InstallationID, 256)
-	record.UserID = truncateAuditText(record.UserID, 256)
-	record.ChannelID = truncateAuditText(record.ChannelID, 256)
-	record.EventID = truncateAuditText(record.EventID, 256)
-	record.Detail = truncateAuditText(record.Detail, 1_000)
+	record = domain.NormalizeAuditRecord(record)
 	if record.ID == "" {
 		value, err := security.RandomToken("audit_", 12)
 		if err != nil {
@@ -56,10 +49,6 @@ func (s *PostgresStorage) Append(record domain.AuditRecord) error {
 }
 
 func (s *PostgresStorage) ListAudit(limit int) []domain.AuditRecord {
-	return s.listAudit(limit)
-}
-
-func (s *PostgresStorage) listAudit(limit int) []domain.AuditRecord {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -92,16 +81,4 @@ func (s *PostgresStorage) listAudit(limit int) []domain.AuditRecord {
 		return nil
 	}
 	return result
-}
-
-func truncateAuditText(value string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	value = strings.ToValidUTF8(value, "�")
-	runes := []rune(value)
-	if len(runes) <= maxRunes {
-		return value
-	}
-	return string(runes[:maxRunes])
 }
