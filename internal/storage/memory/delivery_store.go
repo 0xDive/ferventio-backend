@@ -6,21 +6,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 type DeliveryStore struct {
 	mu    sync.RWMutex
-	state deliveryDiskState
+	state domain.DeliveryDiskState
 }
 
 func newMemoryDeliveryStore() *DeliveryStore {
 	return &DeliveryStore{
-		state: deliveryDiskState{
+		state: domain.DeliveryDiskState{
 			Version:       1,
-			Records:       map[string]DeliveryRecord{},
+			Records:       map[string]domain.DeliveryRecord{},
 			Seen:          map[string]time.Time{},
-			EventSubInbox: map[string]EventSubInboxRecord{},
-			ChannelStates: map[string]ChannelNotificationState{},
+			EventSubInbox: map[string]domain.EventSubInboxRecord{},
+			ChannelStates: map[string]domain.ChannelNotificationState{},
 		},
 	}
 }
@@ -28,7 +30,7 @@ func newMemoryDeliveryStore() *DeliveryStore {
 func OpenDeliveryStore(_ string) (*DeliveryStore, error) {
 	return newMemoryDeliveryStore(), nil
 }
-func (s *DeliveryStore) Enqueue(record DeliveryRecord) (DeliveryRecord, bool, error) {
+func (s *DeliveryStore) Enqueue(record domain.DeliveryRecord) (domain.DeliveryRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -39,10 +41,10 @@ func (s *DeliveryStore) Enqueue(record DeliveryRecord) (DeliveryRecord, bool, er
 		}
 	}
 	if record.ID == "" || record.EventID == "" || record.InstallationID == "" {
-		return DeliveryRecord{}, false, errors.New("delivery id, event id, and installation id are required")
+		return domain.DeliveryRecord{}, false, errors.New("delivery id, event id, and installation id are required")
 	}
 	if record.Status == "" {
-		record.Status = deliveryStatusPending
+		record.Status = domain.DeliveryStatusPending
 	}
 	if record.CreatedAt.IsZero() {
 		record.CreatedAt = now
@@ -53,23 +55,23 @@ func (s *DeliveryStore) Enqueue(record DeliveryRecord) (DeliveryRecord, bool, er
 	if record.ExpiresAt.IsZero() {
 		record.ExpiresAt = now.Add(24 * time.Hour)
 	}
-	if len(s.state.Records) >= maxDeliveryRecords {
-		s.trimCompletedDeliveriesLocked(maxDeliveryRecords - 1)
-		if len(s.state.Records) >= maxDeliveryRecords {
-			return DeliveryRecord{}, false, errors.New("delivery queue is full")
+	if len(s.state.Records) >= domain.MaxDeliveryRecords {
+		s.trimCompletedDeliveriesLocked(domain.MaxDeliveryRecords - 1)
+		if len(s.state.Records) >= domain.MaxDeliveryRecords {
+			return domain.DeliveryRecord{}, false, errors.New("delivery queue is full")
 		}
 	}
 	s.state.Records[record.ID] = record
 	return record, true, s.persistLocked()
 }
 
-func (s *DeliveryStore) List(limit int) []DeliveryRecord {
+func (s *DeliveryStore) List(limit int) []domain.DeliveryRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
 		limit = 200
 	}
-	records := make([]DeliveryRecord, 0, len(s.state.Records))
+	records := make([]domain.DeliveryRecord, 0, len(s.state.Records))
 	for _, record := range s.state.Records {
 		records = append(records, record)
 	}
@@ -87,19 +89,19 @@ func (s *DeliveryStore) List(limit int) []DeliveryRecord {
 
 // ListDeliveries implements DeliveryRepository while retaining List for focused
 // in-memory store tests.
-func (s *DeliveryStore) ListDeliveries(limit int) []DeliveryRecord {
+func (s *DeliveryStore) ListDeliveries(limit int) []domain.DeliveryRecord {
 	return s.List(limit)
 }
 
-func (s *DeliveryStore) PendingForInstallation(installationID string, limit int, now time.Time) []DeliveryRecord {
+func (s *DeliveryStore) PendingForInstallation(installationID string, limit int, now time.Time) []domain.DeliveryRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 {
 		limit = 100
 	}
-	result := make([]DeliveryRecord, 0, limit)
+	result := make([]domain.DeliveryRecord, 0, limit)
 	for _, record := range s.state.Records {
-		if record.InstallationID != installationID || record.Status == deliveryStatusAcked || record.Status == deliveryStatusDead {
+		if record.InstallationID != installationID || record.Status == domain.DeliveryStatusAcked || record.Status == domain.DeliveryStatusDead {
 			continue
 		}
 		if now.Before(record.AvailableAt) || !now.Before(record.ExpiresAt) {
@@ -124,9 +126,9 @@ func (s *DeliveryStore) MarkSent(id string, sentAt time.Time) error {
 	defer s.mu.Unlock()
 	record, ok := s.state.Records[id]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
-	record.Status = deliveryStatusSent
+	record.Status = domain.DeliveryStatusSent
 	record.AttemptCount++
 	record.SentAt = sentAt
 	record.LastError = ""
@@ -140,14 +142,14 @@ func (s *DeliveryStore) MarkFailed(id string, failure error, failedAt time.Time)
 	defer s.mu.Unlock()
 	record, ok := s.state.Records[id]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	record.AttemptCount++
 	record.LastError = failure.Error()
 	if record.AttemptCount >= 8 || !failedAt.Before(record.ExpiresAt) {
-		record.Status = deliveryStatusDead
+		record.Status = domain.DeliveryStatusDead
 	} else {
-		record.Status = deliveryStatusPending
+		record.Status = domain.DeliveryStatusPending
 		record.AvailableAt = failedAt.Add(retryDelay(record.AttemptCount))
 	}
 	s.state.Records[id] = record
@@ -165,13 +167,13 @@ func (s *DeliveryStore) AckThrough(installationID, eventID string, ackedAt time.
 		}
 	}
 	if target.IsZero() {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	for id, record := range s.state.Records {
 		if record.InstallationID != installationID || record.CreatedAt.After(target) {
 			continue
 		}
-		record.Status = deliveryStatusAcked
+		record.Status = domain.DeliveryStatusAcked
 		record.AckedAt = ackedAt
 		record.LastError = ""
 		s.state.Records[id] = record
@@ -185,7 +187,7 @@ func (s *DeliveryStore) Ack(installationID, eventID string, ackedAt time.Time) e
 	found := false
 	for id, record := range s.state.Records {
 		if record.InstallationID == installationID && record.EventID == eventID {
-			record.Status = deliveryStatusAcked
+			record.Status = domain.DeliveryStatusAcked
 			record.AckedAt = ackedAt
 			record.LastError = ""
 			s.state.Records[id] = record
@@ -193,7 +195,7 @@ func (s *DeliveryStore) Ack(installationID, eventID string, ackedAt time.Time) e
 		}
 	}
 	if !found {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return s.persistLocked()
 }
@@ -217,32 +219,32 @@ func (s *DeliveryStore) DeleteForInstallation(installationID string) (int, error
 
 func (s *DeliveryStore) EnqueueEventSub(
 	messageID string,
-	envelope eventSubEnvelope,
+	envelope domain.EventSubEnvelope,
 	now time.Time,
-) (EventSubInboxRecord, bool, error) {
+) (domain.EventSubInboxRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
-		return EventSubInboxRecord{}, false, errors.New("EventSub message id is required")
+		return domain.EventSubInboxRecord{}, false, errors.New("EventSub message id is required")
 	}
 	s.cleanupSeenLocked(now, 24*time.Hour)
 	if _, seen := s.state.Seen[messageID]; seen {
-		return EventSubInboxRecord{}, false, nil
+		return domain.EventSubInboxRecord{}, false, nil
 	}
 	if existing, queued := s.state.EventSubInbox[messageID]; queued {
 		return existing, false, nil
 	}
-	if len(s.state.EventSubInbox) >= maxEventSubInboxRecords {
-		s.trimDeadEventSubInboxLocked(maxEventSubInboxRecords - 1)
-		if len(s.state.EventSubInbox) >= maxEventSubInboxRecords {
-			return EventSubInboxRecord{}, false, errors.New("EventSub inbox is full")
+	if len(s.state.EventSubInbox) >= domain.MaxEventSubInboxRecords {
+		s.trimDeadEventSubInboxLocked(domain.MaxEventSubInboxRecords - 1)
+		if len(s.state.EventSubInbox) >= domain.MaxEventSubInboxRecords {
+			return domain.EventSubInboxRecord{}, false, errors.New("EventSub inbox is full")
 		}
 	}
-	record := EventSubInboxRecord{
+	record := domain.EventSubInboxRecord{
 		MessageID:   messageID,
 		Envelope:    envelope,
-		Status:      eventSubInboxStatusPending,
+		Status:      domain.EventSubInboxStatusPending,
 		AvailableAt: now,
 		ExpiresAt:   now.Add(24 * time.Hour),
 		ReceivedAt:  now,
@@ -250,20 +252,20 @@ func (s *DeliveryStore) EnqueueEventSub(
 	s.state.EventSubInbox[messageID] = record
 	if err := s.persistLocked(); err != nil {
 		delete(s.state.EventSubInbox, messageID)
-		return EventSubInboxRecord{}, false, err
+		return domain.EventSubInboxRecord{}, false, err
 	}
 	return record, true, nil
 }
 
-func (s *DeliveryStore) PendingEventSub(limit int, now time.Time) []EventSubInboxRecord {
+func (s *DeliveryStore) PendingEventSub(limit int, now time.Time) []domain.EventSubInboxRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
 		limit = 200
 	}
-	result := make([]EventSubInboxRecord, 0, limit)
+	result := make([]domain.EventSubInboxRecord, 0, limit)
 	for _, record := range s.state.EventSubInbox {
-		if record.Status != eventSubInboxStatusPending || now.Before(record.AvailableAt) || !now.Before(record.ExpiresAt) {
+		if record.Status != domain.EventSubInboxStatusPending || now.Before(record.AvailableAt) || !now.Before(record.ExpiresAt) {
 			continue
 		}
 		result = append(result, record)
@@ -280,13 +282,13 @@ func (s *DeliveryStore) PendingEventSub(limit int, now time.Time) []EventSubInbo
 	return result
 }
 
-func (s *DeliveryStore) ListEventSubInbox(limit int) []EventSubInboxRecord {
+func (s *DeliveryStore) ListEventSubInbox(limit int) []domain.EventSubInboxRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
 		limit = 200
 	}
-	result := make([]EventSubInboxRecord, 0, len(s.state.EventSubInbox))
+	result := make([]domain.EventSubInboxRecord, 0, len(s.state.EventSubInbox))
 	for _, record := range s.state.EventSubInbox {
 		result = append(result, record)
 	}
@@ -310,7 +312,7 @@ func (s *DeliveryStore) CompleteEventSub(messageID string, completedAt time.Time
 		if _, seen := s.state.Seen[messageID]; seen {
 			return nil
 		}
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	delete(s.state.EventSubInbox, messageID)
 	previousSeen, hadSeen := s.state.Seen[messageID]
@@ -332,7 +334,7 @@ func (s *DeliveryStore) MarkEventSubFailed(messageID string, failure error, fail
 	defer s.mu.Unlock()
 	record, exists := s.state.EventSubInbox[messageID]
 	if !exists {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	record.AttemptCount++
 	record.LastAttemptAt = failedAt
@@ -340,9 +342,9 @@ func (s *DeliveryStore) MarkEventSubFailed(messageID string, failure error, fail
 		record.LastError = failure.Error()
 	}
 	if record.AttemptCount >= 8 || !failedAt.Before(record.ExpiresAt) {
-		record.Status = eventSubInboxStatusDead
+		record.Status = domain.EventSubInboxStatusDead
 	} else {
-		record.Status = eventSubInboxStatusPending
+		record.Status = domain.EventSubInboxStatusPending
 		record.AvailableAt = failedAt.Add(retryDelay(record.AttemptCount))
 	}
 	s.state.EventSubInbox[messageID] = record
@@ -354,9 +356,9 @@ func (s *DeliveryStore) RetryEventSub(messageID string, now time.Time) error {
 	defer s.mu.Unlock()
 	record, exists := s.state.EventSubInbox[messageID]
 	if !exists {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
-	record.Status = eventSubInboxStatusPending
+	record.Status = domain.EventSubInboxStatusPending
 	record.AttemptCount = 0
 	record.AvailableAt = now
 	record.ExpiresAt = now.Add(24 * time.Hour)
@@ -420,7 +422,7 @@ func (s *DeliveryStore) SaveChannelState(
 		return errors.New("channel id is required")
 	}
 	previous, exists := s.state.ChannelStates[channelID]
-	s.state.ChannelStates[channelID] = ChannelNotificationState{
+	s.state.ChannelStates[channelID] = domain.ChannelNotificationState{
 		Title:        title,
 		CategoryName: categoryName,
 		UpdatedAt:    now,
@@ -459,38 +461,38 @@ func (s *DeliveryStore) Cleanup(now time.Time) error {
 
 func (s *DeliveryStore) cleanupLocked(now time.Time) {
 	for id, record := range s.state.Records {
-		if !now.Before(record.ExpiresAt) && record.Status != deliveryStatusAcked {
-			record.Status = deliveryStatusDead
+		if !now.Before(record.ExpiresAt) && record.Status != domain.DeliveryStatusAcked {
+			record.Status = domain.DeliveryStatusDead
 			s.state.Records[id] = record
 		}
-		if record.Status == deliveryStatusAcked && !record.AckedAt.IsZero() && now.Sub(record.AckedAt) > 7*24*time.Hour {
+		if record.Status == domain.DeliveryStatusAcked && !record.AckedAt.IsZero() && now.Sub(record.AckedAt) > 7*24*time.Hour {
 			delete(s.state.Records, id)
 		}
-		if record.Status == deliveryStatusDead && now.Sub(record.CreatedAt) > 7*24*time.Hour {
+		if record.Status == domain.DeliveryStatusDead && now.Sub(record.CreatedAt) > 7*24*time.Hour {
 			delete(s.state.Records, id)
 		}
 	}
 	for messageID, record := range s.state.EventSubInbox {
-		if !now.Before(record.ExpiresAt) && record.Status != eventSubInboxStatusDead {
-			record.Status = eventSubInboxStatusDead
+		if !now.Before(record.ExpiresAt) && record.Status != domain.EventSubInboxStatusDead {
+			record.Status = domain.EventSubInboxStatusDead
 			record.LastError = "EventSub inbox item expired before processing"
 			s.state.EventSubInbox[messageID] = record
 		}
-		if record.Status == eventSubInboxStatusDead && now.Sub(record.ReceivedAt) > 7*24*time.Hour {
+		if record.Status == domain.EventSubInboxStatusDead && now.Sub(record.ReceivedAt) > 7*24*time.Hour {
 			delete(s.state.EventSubInbox, messageID)
 		}
 	}
 	s.cleanupSeenLocked(now, 24*time.Hour)
-	if len(s.state.Records) > maxDeliveryRecords {
-		s.trimCompletedDeliveriesLocked(maxDeliveryRecords)
+	if len(s.state.Records) > domain.MaxDeliveryRecords {
+		s.trimCompletedDeliveriesLocked(domain.MaxDeliveryRecords)
 	}
-	if len(s.state.EventSubInbox) > maxEventSubInboxRecords {
-		s.trimDeadEventSubInboxLocked(maxEventSubInboxRecords)
+	if len(s.state.EventSubInbox) > domain.MaxEventSubInboxRecords {
+		s.trimDeadEventSubInboxLocked(domain.MaxEventSubInboxRecords)
 	}
 }
 
 func (s *DeliveryStore) addSeenEventSubLocked(messageID string, now time.Time) {
-	if len(s.state.Seen) >= maxSeenEventRecords {
+	if len(s.state.Seen) >= domain.MaxSeenEventRecords {
 		oldestKey := ""
 		var oldest time.Time
 		for key, timestamp := range s.state.Seen {
@@ -507,9 +509,9 @@ func (s *DeliveryStore) trimDeadEventSubInboxLocked(limit int) {
 	if len(s.state.EventSubInbox) <= limit {
 		return
 	}
-	records := make([]EventSubInboxRecord, 0, len(s.state.EventSubInbox))
+	records := make([]domain.EventSubInboxRecord, 0, len(s.state.EventSubInbox))
 	for _, record := range s.state.EventSubInbox {
-		if record.Status == eventSubInboxStatusDead {
+		if record.Status == domain.EventSubInboxStatusDead {
 			records = append(records, record)
 		}
 	}
@@ -534,9 +536,9 @@ func (s *DeliveryStore) trimCompletedDeliveriesLocked(limit int) {
 	if len(s.state.Records) <= limit {
 		return
 	}
-	records := make([]DeliveryRecord, 0, len(s.state.Records))
+	records := make([]domain.DeliveryRecord, 0, len(s.state.Records))
 	for _, record := range s.state.Records {
-		if record.Status == deliveryStatusAcked || record.Status == deliveryStatusDead {
+		if record.Status == domain.DeliveryStatusAcked || record.Status == domain.DeliveryStatusDead {
 			records = append(records, record)
 		}
 	}

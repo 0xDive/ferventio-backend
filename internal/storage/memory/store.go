@@ -5,31 +5,32 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type Store struct {
 	mu            sync.RWMutex
-	registrations map[string]Registration
+	registrations map[string]domain.Registration
 }
 
 // OpenStore returns an isolated in-memory repository. Production uses PostgresStorage.
 // The path argument is retained for source compatibility with the unit-test suite.
 func OpenStore(_ string) (*Store, error) {
-	return &Store{registrations: make(map[string]Registration)}, nil
+	return &Store{registrations: make(map[string]domain.Registration)}, nil
 }
 
-func (s *Store) Upsert(registration Registration) error {
+func (s *Store) Upsert(registration domain.Registration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	providedSecret := registration.DeviceSecret
 	if providedSecret == "" {
-		return ErrSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	}
 	if existing, ok := s.registrations[registration.InstallationID]; ok &&
 		!registrationSecretMatches(existing, providedSecret) {
-		return ErrSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	}
 	registration.DeviceSecretHash = security.HashSecret(providedSecret)
 	registration.DeviceSecret = ""
@@ -42,10 +43,10 @@ func (s *Store) Upsert(registration Registration) error {
 	return s.persistLocked()
 }
 
-func (s *Store) List() []Registration {
+func (s *Store) List() []domain.Registration {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	result := make([]Registration, 0, len(s.registrations))
+	result := make([]domain.Registration, 0, len(s.registrations))
 	for _, registration := range s.registrations {
 		registration.DeviceSecret = ""
 		registration.DeviceSecretHash = ""
@@ -64,12 +65,12 @@ func (s *Store) List() []Registration {
 	return result
 }
 
-func (s *Store) Get(installationID string) (Registration, error) {
+func (s *Store) Get(installationID string) (domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	registration, ok := s.registrations[installationID]
 	if !ok {
-		return Registration{}, ErrNotFound
+		return domain.Registration{}, domain.ErrRegistrationNotFound
 	}
 	registration.DeviceSecret = ""
 	registration.DeviceSecretHash = ""
@@ -81,15 +82,15 @@ func (s *Store) Get(installationID string) (Registration, error) {
 	return registration, nil
 }
 
-func (s *Store) Authenticate(installationID, deviceSecret string) (Registration, error) {
+func (s *Store) Authenticate(installationID, deviceSecret string) (domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	registration, ok := s.registrations[installationID]
 	if !ok {
-		return Registration{}, ErrNotFound
+		return domain.Registration{}, domain.ErrRegistrationNotFound
 	}
 	if !registrationSecretMatches(registration, deviceSecret) {
-		return Registration{}, ErrSecretMismatch
+		return domain.Registration{}, domain.ErrDeviceSecretMismatch
 	}
 	registration.DeviceSecret = ""
 	registration.DeviceSecretHash = ""
@@ -106,10 +107,10 @@ func (s *Store) Delete(installationID, deviceSecret string) error {
 	defer s.mu.Unlock()
 	registration, ok := s.registrations[installationID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	if !registrationSecretMatches(registration, deviceSecret) {
-		return ErrSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	}
 	delete(s.registrations, installationID)
 	return s.persistLocked()
@@ -169,7 +170,7 @@ func cloneNotificationChannelRules(value map[string][]string) map[string][]strin
 	return result
 }
 
-func registrationSecretMatches(registration Registration, provided string) bool {
+func registrationSecretMatches(registration domain.Registration, provided string) bool {
 	if provided == "" {
 		return false
 	}

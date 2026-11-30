@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestAuditStoreBoundsList(t *testing.T) {
@@ -12,10 +14,10 @@ func TestAuditStoreBoundsList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Append(AuditRecord{Action: "one", Timestamp: time.Unix(1, 0).UTC()}); err != nil {
+	if err := store.Append(domain.AuditRecord{Action: "one", Timestamp: time.Unix(1, 0).UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Append(AuditRecord{Action: "two", Timestamp: time.Unix(2, 0).UTC()}); err != nil {
+	if err := store.Append(domain.AuditRecord{Action: "two", Timestamp: time.Unix(2, 0).UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	records := store.List(1)

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestDeliveryStoreQueueAckAndResume(t *testing.T) {
@@ -14,25 +16,25 @@ func TestDeliveryStoreQueueAckAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	first, created, err := store.Enqueue(DeliveryRecord{
+	first, created, err := store.Enqueue(domain.DeliveryRecord{
 		ID: "delivery-1", EventID: "event-1", InstallationID: "device-1",
-		Notification: Notification{EventID: "event-1", Body: "one"},
+		Notification: domain.Notification{EventID: "event-1", Body: "one"},
 		CreatedAt:    now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
 	})
 	if err != nil || !created || first.EventID != "event-1" {
 		t.Fatalf("enqueue first = %#v, %v, %v", first, created, err)
 	}
-	_, created, err = store.Enqueue(DeliveryRecord{
+	_, created, err = store.Enqueue(domain.DeliveryRecord{
 		ID: "delivery-duplicate", EventID: "event-1", InstallationID: "device-1",
-		Notification: Notification{EventID: "event-1", Body: "duplicate"},
+		Notification: domain.Notification{EventID: "event-1", Body: "duplicate"},
 		CreatedAt:    now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
 	})
 	if err != nil || created {
 		t.Fatalf("duplicate created = %v, error = %v", created, err)
 	}
-	_, _, err = store.Enqueue(DeliveryRecord{
+	_, _, err = store.Enqueue(domain.DeliveryRecord{
 		ID: "delivery-2", EventID: "event-2", InstallationID: "device-1",
-		Notification: Notification{EventID: "event-2", Body: "two"},
+		Notification: domain.Notification{EventID: "event-2", Body: "two"},
 		CreatedAt:    now.Add(time.Second), AvailableAt: now, ExpiresAt: now.Add(time.Hour),
 	})
 	if err != nil {
@@ -48,7 +50,7 @@ func TestDeliveryStoreQueueAckAndResume(t *testing.T) {
 	if len(pending) != 1 || pending[0].EventID != "event-2" {
 		t.Fatalf("pending after resume = %#v", pending)
 	}
-	if err := store.Ack("device-1", "missing", now); !errors.Is(err, ErrNotFound) {
+	if err := store.Ack("device-1", "missing", now); !errors.Is(err, domain.ErrRegistrationNotFound) {
 		t.Fatalf("missing ack = %v", err)
 	}
 }
@@ -97,10 +99,10 @@ func TestEventSubInboxPersistsRetriesAndCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	envelope := eventSubEnvelope{Event: map[string]any{"broadcaster_user_id": "channel-1"}}
+	envelope := domain.EventSubEnvelope{Event: map[string]any{"broadcaster_user_id": "channel-1"}}
 	envelope.Subscription.Type = "stream.online"
 	record, created, err := store.EnqueueEventSub("message-1", envelope, now)
-	if err != nil || !created || record.Status != eventSubInboxStatusPending {
+	if err != nil || !created || record.Status != domain.EventSubInboxStatusPending {
 		t.Fatalf("enqueue inbox = %#v, created=%v, err=%v", record, created, err)
 	}
 	if _, created, err = store.EnqueueEventSub("message-1", envelope, now); err != nil || created {
@@ -134,21 +136,21 @@ func TestEventSubInboxPersistsRetriesAndCompletes(t *testing.T) {
 func TestDeliveryStoreDoesNotDropPendingRecordsWhenFull(t *testing.T) {
 	store := newMemoryDeliveryStore()
 	now := time.Now().UTC()
-	for index := 0; index < maxDeliveryRecords; index++ {
+	for index := 0; index < domain.MaxDeliveryRecords; index++ {
 		id := fmt.Sprintf("delivery-%d", index)
-		store.state.Records[id] = DeliveryRecord{
+		store.state.Records[id] = domain.DeliveryRecord{
 			ID: id, EventID: id, InstallationID: "device-1",
-			Status: deliveryStatusPending, CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
+			Status: domain.DeliveryStatusPending, CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
 		}
 	}
-	_, created, err := store.Enqueue(DeliveryRecord{
+	_, created, err := store.Enqueue(domain.DeliveryRecord{
 		ID: "overflow", EventID: "overflow", InstallationID: "device-1",
 		CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour),
 	})
 	if err == nil || created {
 		t.Fatalf("overflow created=%v, err=%v", created, err)
 	}
-	if len(store.state.Records) != maxDeliveryRecords {
+	if len(store.state.Records) != domain.MaxDeliveryRecords {
 		t.Fatalf("pending delivery was dropped: count=%d", len(store.state.Records))
 	}
 }
@@ -156,20 +158,20 @@ func TestDeliveryStoreDoesNotDropPendingRecordsWhenFull(t *testing.T) {
 func TestEventSubInboxDoesNotDropPendingRecordsWhenFull(t *testing.T) {
 	store := newMemoryDeliveryStore()
 	now := time.Now().UTC()
-	for index := 0; index < maxEventSubInboxRecords; index++ {
+	for index := 0; index < domain.MaxEventSubInboxRecords; index++ {
 		id := fmt.Sprintf("message-%d", index)
-		store.state.EventSubInbox[id] = EventSubInboxRecord{
-			MessageID: id, Status: eventSubInboxStatusPending,
+		store.state.EventSubInbox[id] = domain.EventSubInboxRecord{
+			MessageID: id, Status: domain.EventSubInboxStatusPending,
 			AvailableAt: now, ExpiresAt: now.Add(time.Hour), ReceivedAt: now,
 		}
 	}
-	envelope := eventSubEnvelope{}
+	envelope := domain.EventSubEnvelope{}
 	envelope.Subscription.Type = "stream.online"
 	_, created, err := store.EnqueueEventSub("overflow", envelope, now)
 	if err == nil || created {
 		t.Fatalf("overflow created=%v, err=%v", created, err)
 	}
-	if len(store.state.EventSubInbox) != maxEventSubInboxRecords {
+	if len(store.state.EventSubInbox) != domain.MaxEventSubInboxRecords {
 		t.Fatalf("pending EventSub item was dropped: count=%d", len(store.state.EventSubInbox))
 	}
 }

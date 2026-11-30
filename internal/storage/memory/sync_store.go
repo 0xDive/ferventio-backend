@@ -5,11 +5,13 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 type SettingsSyncStore struct {
 	mu    sync.RWMutex
-	state settingsSyncDiskState
+	state domain.SettingsSyncDiskState
 }
 
 func OpenSettingsSyncStore(_ string) (*SettingsSyncStore, error) {
@@ -17,19 +19,19 @@ func OpenSettingsSyncStore(_ string) (*SettingsSyncStore, error) {
 }
 func newMemorySettingsSyncStore() *SettingsSyncStore {
 	return &SettingsSyncStore{
-		state: settingsSyncDiskState{
+		state: domain.SettingsSyncDiskState{
 			Version: 1,
-			Users:   map[string]settingsSyncUserState{},
+			Users:   map[string]domain.SettingsSyncUserState{},
 		},
 	}
 }
 
-func (s *SettingsSyncStore) Current(userID string) (SettingsSyncSnapshot, bool) {
+func (s *SettingsSyncStore) Current(userID string) (domain.SettingsSyncSnapshot, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state, ok := s.state.Users[userID]
 	if !ok || state.Current == nil {
-		return SettingsSyncSnapshot{}, false
+		return domain.SettingsSyncSnapshot{}, false
 	}
 	return cloneSettingsSyncSnapshot(*state.Current), true
 }
@@ -42,7 +44,7 @@ func (s *SettingsSyncStore) Put(
 	appVersion string,
 	contentHash string,
 	payload json.RawMessage,
-) (SettingsSyncSnapshot, error) {
+) (domain.SettingsSyncSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.putLocked(userID, installationID, baseRevision, force, appVersion, contentHash, payload)
@@ -56,7 +58,7 @@ func (s *SettingsSyncStore) putLocked(
 	appVersion string,
 	contentHash string,
 	payload json.RawMessage,
-) (SettingsSyncSnapshot, error) {
+) (domain.SettingsSyncSnapshot, error) {
 	userState, hadUserState := s.state.Users[userID]
 	previousUserState := userState
 	currentRevision := int64(0)
@@ -65,16 +67,16 @@ func (s *SettingsSyncStore) putLocked(
 	}
 	if !force && baseRevision != currentRevision {
 		if userState.Current == nil {
-			return SettingsSyncSnapshot{}, ErrSettingsSyncConflict
+			return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncConflict
 		}
-		return cloneSettingsSyncSnapshot(*userState.Current), ErrSettingsSyncConflict
+		return cloneSettingsSyncSnapshot(*userState.Current), domain.ErrSettingsSyncConflict
 	}
 	if userState.Current != nil && userState.Current.ContentHash == contentHash {
 		return cloneSettingsSyncSnapshot(*userState.Current), nil
 	}
 
 	now := time.Now().UTC()
-	next := SettingsSyncSnapshot{
+	next := domain.SettingsSyncSnapshot{
 		Revision:                currentRevision + 1,
 		UpdatedAt:               now,
 		UpdatedByInstallationID: installationID,
@@ -83,9 +85,9 @@ func (s *SettingsSyncStore) putLocked(
 		Payload:                 append(json.RawMessage(nil), payload...),
 	}
 	if userState.Current != nil {
-		userState.History = append([]SettingsSyncSnapshot{cloneSettingsSyncSnapshot(*userState.Current)}, userState.History...)
-		if len(userState.History) > maxSettingsSyncHistory {
-			userState.History = userState.History[:maxSettingsSyncHistory]
+		userState.History = append([]domain.SettingsSyncSnapshot{cloneSettingsSyncSnapshot(*userState.Current)}, userState.History...)
+		if len(userState.History) > domain.MaxSettingsSyncHistory {
+			userState.History = userState.History[:domain.MaxSettingsSyncHistory]
 		}
 	}
 	userState.Current = &next
@@ -96,19 +98,19 @@ func (s *SettingsSyncStore) putLocked(
 		} else {
 			delete(s.state.Users, userID)
 		}
-		return SettingsSyncSnapshot{}, err
+		return domain.SettingsSyncSnapshot{}, err
 	}
 	return cloneSettingsSyncSnapshot(next), nil
 }
 
-func (s *SettingsSyncStore) History(userID string) []SettingsSyncSnapshot {
+func (s *SettingsSyncStore) History(userID string) []domain.SettingsSyncSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	userState, ok := s.state.Users[userID]
 	if !ok {
 		return nil
 	}
-	result := make([]SettingsSyncSnapshot, 0, len(userState.History)+1)
+	result := make([]domain.SettingsSyncSnapshot, 0, len(userState.History)+1)
 	if userState.Current != nil {
 		result = append(result, cloneSettingsSyncSnapshot(*userState.Current))
 	}
@@ -123,15 +125,15 @@ func (s *SettingsSyncStore) Restore(
 	userID string,
 	installationID string,
 	revision int64,
-) (SettingsSyncSnapshot, error) {
+) (domain.SettingsSyncSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	userState, ok := s.state.Users[userID]
 	if !ok {
-		return SettingsSyncSnapshot{}, ErrSettingsSyncRevisionNotFound
+		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncRevisionNotFound
 	}
-	var source *SettingsSyncSnapshot
+	var source *domain.SettingsSyncSnapshot
 	if userState.Current != nil && userState.Current.Revision == revision {
 		copy := cloneSettingsSyncSnapshot(*userState.Current)
 		source = &copy
@@ -145,7 +147,7 @@ func (s *SettingsSyncStore) Restore(
 		}
 	}
 	if source == nil {
-		return SettingsSyncSnapshot{}, ErrSettingsSyncRevisionNotFound
+		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncRevisionNotFound
 	}
 	currentRevision := int64(0)
 	if userState.Current != nil {
@@ -165,7 +167,7 @@ func (s *SettingsSyncStore) Restore(
 func (s *SettingsSyncStore) persistLocked() error {
 	return nil
 }
-func cloneSettingsSyncSnapshot(snapshot SettingsSyncSnapshot) SettingsSyncSnapshot {
+func cloneSettingsSyncSnapshot(snapshot domain.SettingsSyncSnapshot) domain.SettingsSyncSnapshot {
 	snapshot.Payload = append(json.RawMessage(nil), snapshot.Payload...)
 	return snapshot
 }

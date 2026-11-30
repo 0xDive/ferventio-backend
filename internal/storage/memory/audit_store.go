@@ -5,22 +5,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type AuditStore struct {
 	mu    sync.RWMutex
-	state auditDiskState
+	state domain.AuditDiskState
 }
 
 func newMemoryAuditStore() *AuditStore {
-	return &AuditStore{state: auditDiskState{Version: 1, Records: []AuditRecord{}}}
+	return &AuditStore{state: domain.AuditDiskState{Version: 1, Records: []domain.AuditRecord{}}}
 }
 
 func OpenAuditStore(_ string) (*AuditStore, error) {
 	return newMemoryAuditStore(), nil
 }
-func (s *AuditStore) Append(record AuditRecord) error {
+func (s *AuditStore) Append(record domain.AuditRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if record.ID == "" {
@@ -41,7 +42,7 @@ func (s *AuditStore) Append(record AuditRecord) error {
 	return s.persistLocked()
 }
 
-func (s *AuditStore) List(limit int) []AuditRecord {
+func (s *AuditStore) List(limit int) []domain.AuditRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
@@ -51,17 +52,17 @@ func (s *AuditStore) List(limit int) []AuditRecord {
 	if start < 0 {
 		start = 0
 	}
-	result := append([]AuditRecord(nil), s.state.Records[start:]...)
+	result := append([]domain.AuditRecord(nil), s.state.Records[start:]...)
 	sort.Slice(result, func(i, j int) bool { return result[i].Timestamp.After(result[j].Timestamp) })
 	return result
 }
 
 func (s *AuditStore) trimLocked() {
-	if len(s.state.Records) <= maxAuditRecords {
+	if len(s.state.Records) <= domain.MaxAuditRecords {
 		return
 	}
-	start := len(s.state.Records) - maxAuditRecords
-	s.state.Records = append([]AuditRecord(nil), s.state.Records[start:]...)
+	start := len(s.state.Records) - domain.MaxAuditRecords
+	s.state.Records = append([]domain.AuditRecord(nil), s.state.Records[start:]...)
 }
 
 func (s *AuditStore) persistLocked() error {
@@ -70,7 +71,7 @@ func (s *AuditStore) persistLocked() error {
 
 // ListAudit implements AuditRepository without colliding with DeliveryRepository.List
 // on the shared PostgreSQL implementation.
-func (s *AuditStore) ListAudit(limit int) []AuditRecord {
+func (s *AuditStore) ListAudit(limit int) []domain.AuditRecord {
 	return s.List(limit)
 }
 

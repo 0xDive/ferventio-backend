@@ -4,6 +4,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestStoreRejectsSecretReplacement(t *testing.T) {
@@ -12,7 +14,7 @@ func TestStoreRejectsSecretReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	registration := Registration{
+	registration := domain.Registration{
 		InstallationID:       "installation-1",
 		DeviceSecret:         "secret-1",
 		Provider:             "fcm",
@@ -25,7 +27,7 @@ func TestStoreRejectsSecretReplacement(t *testing.T) {
 	}
 
 	registration.DeviceSecret = "secret-2"
-	if err := store.Upsert(registration); !errors.Is(err, ErrSecretMismatch) {
+	if err := store.Upsert(registration); !errors.Is(err, domain.ErrDeviceSecretMismatch) {
 		t.Fatalf("expected ErrSecretMismatch, got %v", err)
 	}
 }
@@ -35,7 +37,7 @@ func TestStoreHashesDeviceSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration := Registration{
+	registration := domain.Registration{
 		InstallationID: "installation", DeviceSecret: "plain-secret",
 		Provider: "embedded_socket", AppVersion: "test", Platform: "android",
 	}
@@ -49,7 +51,7 @@ func TestStoreHashesDeviceSecrets(t *testing.T) {
 	if _, err := store.Authenticate(registration.InstallationID, "plain-secret"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Authenticate(registration.InstallationID, "wrong-secret"); !errors.Is(err, ErrSecretMismatch) {
+	if _, err := store.Authenticate(registration.InstallationID, "wrong-secret"); !errors.Is(err, domain.ErrDeviceSecretMismatch) {
 		t.Fatalf("wrong secret = %v", err)
 	}
 }
@@ -59,7 +61,7 @@ func TestStoreCopiesNotificationChannelRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration := Registration{
+	registration := domain.Registration{
 		InstallationID: "installation-rules",
 		DeviceSecret:   "plain-secret",
 		Provider:       "embedded_socket",

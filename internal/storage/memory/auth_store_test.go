@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
@@ -23,7 +24,7 @@ func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	credential := authCredential{
+	credential := domain.AuthCredential{
 		ID:              "credential-1",
 		ClientID:        "client-1",
 		UserID:          "user-1",
@@ -38,7 +39,7 @@ func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
 	if err := store.PutCredential(credential); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutHandoff("handoff", authHandoffRecord{
+	if err := store.PutHandoff("handoff", domain.AuthHandoffRecord{
 		CredentialID:   credential.ID,
 		InstallationID: "installation-1",
 		DeviceHash:     security.HashSecret(strings.Repeat("s", 48)),
@@ -57,10 +58,10 @@ func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
 		t.Fatal("Twitch tokens were retained in plaintext")
 	}
 
-	if _, err := store.ConsumeHandoff("handoff", "installation-1", strings.Repeat("x", 48), "state"); !errors.Is(err, ErrAuthDeviceMismatch) {
+	if _, err := store.ConsumeHandoff("handoff", "installation-1", strings.Repeat("x", 48), "state"); !errors.Is(err, domain.ErrAuthDeviceMismatch) {
 		t.Fatalf("expected mismatched device to be rejected, got %v", err)
 	}
-	if _, err := store.ConsumeHandoff("handoff", "installation-1", strings.Repeat("s", 48), "wrong-state"); !errors.Is(err, ErrAuthStateMismatch) {
+	if _, err := store.ConsumeHandoff("handoff", "installation-1", strings.Repeat("s", 48), "wrong-state"); !errors.Is(err, domain.ErrAuthStateMismatch) {
 		t.Fatalf("expected mismatched state to be rejected, got %v", err)
 	}
 	if _, err := store.ConsumeHandoff("handoff", "installation-1", strings.Repeat("s", 48), "state"); err != nil {
@@ -82,7 +83,7 @@ func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
 	if strings.Contains(string(encodedState), sessionToken) {
 		t.Fatal("backend session token was retained in plaintext")
 	}
-	if _, err := store.ResolveSession(sessionToken, "installation-1", "wrong-secret-that-is-long-enough-000000", 24*time.Hour); !errors.Is(err, ErrAuthDeviceMismatch) {
+	if _, err := store.ResolveSession(sessionToken, "installation-1", "wrong-secret-that-is-long-enough-000000", 24*time.Hour); !errors.Is(err, domain.ErrAuthDeviceMismatch) {
 		t.Fatalf("expected device mismatch, got %v", err)
 	}
 	session, err := store.ResolveSession(sessionToken, "installation-1", strings.Repeat("s", 48), 24*time.Hour)
@@ -103,7 +104,7 @@ func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
 	if err := store.DeleteSession(sessionToken, "installation-1", strings.Repeat("s", 48)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.GetCredential(credential.ID); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := store.GetCredential(credential.ID); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("credential should be removed with its last session, got %v", err)
 	}
 }
@@ -114,7 +115,7 @@ func TestAuthStorePendingAndHandoffAreOneTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	pending := pendingAuthRecord{
+	pending := domain.PendingAuthRecord{
 		InstallationID: "installation",
 		DeviceHash:     security.HashSecret(strings.Repeat("d", 48)),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
@@ -130,7 +131,7 @@ func TestAuthStorePendingAndHandoffAreOneTime(t *testing.T) {
 	if _, err := store.ConsumePending("state"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ConsumePending("state"); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := store.ConsumePending("state"); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("pending state must be one-time, got %v", err)
 	}
 }
@@ -141,8 +142,8 @@ func TestCreateSessionReplacesPreviousSessionForInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	credential := func(id string) authCredential {
-		return authCredential{
+	credential := func(id string) domain.AuthCredential {
+		return domain.AuthCredential{
 			ID:              id,
 			ClientID:        "client",
 			UserID:          "user-" + id,
@@ -170,13 +171,13 @@ func TestCreateSessionReplacesPreviousSessionForInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ResolveSession(oldToken, "installation", secret, time.Hour); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := store.ResolveSession(oldToken, "installation", secret, time.Hour); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("old mobile session should be revoked, got %v", err)
 	}
 	if _, err := store.ResolveSession(newToken, "installation", secret, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.GetCredential("one"); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := store.GetCredential("one"); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("orphaned credential should be removed, got %v", err)
 	}
 }
@@ -187,8 +188,8 @@ func TestCreateSessionRejectsSecretReplacementForInstallation(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	credential := func(id string) authCredential {
-		return authCredential{
+	credential := func(id string) domain.AuthCredential {
+		return domain.AuthCredential{
 			ID:              id,
 			ClientID:        "client",
 			UserID:          "user",
@@ -217,7 +218,7 @@ func TestCreateSessionRejectsSecretReplacementForInstallation(t *testing.T) {
 		"public-installation-id",
 		strings.Repeat("a", 48),
 		time.Hour,
-	); !errors.Is(err, ErrAuthDeviceMismatch) {
+	); !errors.Is(err, domain.ErrAuthDeviceMismatch) {
 		t.Fatalf("secret replacement error=%v, want ErrAuthDeviceMismatch", err)
 	}
 	if _, err := store.ResolveSession(originalToken, "public-installation-id", originalSecret, 0); err != nil {
