@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -59,8 +60,7 @@ func (s *SettingsSyncStore) putLocked(
 	contentHash string,
 	payload json.RawMessage,
 ) (domain.SettingsSyncSnapshot, error) {
-	userState, hadUserState := s.state.Users[userID]
-	previousUserState := userState
+	userState := s.state.Users[userID]
 	currentRevision := int64(0)
 	if userState.Current != nil {
 		currentRevision = userState.Current.Revision
@@ -75,10 +75,28 @@ func (s *SettingsSyncStore) putLocked(
 		return cloneSettingsSyncSnapshot(*userState.Current), nil
 	}
 
-	now := time.Now().UTC()
+	if !json.Valid(payload) {
+		return domain.SettingsSyncSnapshot{}, errors.New("settings payload must contain valid JSON")
+	}
+	return s.appendRevisionLocked(userID, installationID, appVersion, contentHash, payload), nil
+}
+
+// appendRevisionLocked is the common revision write path. Restore deliberately
+// calls it directly because a restore creates a new revision even when the
+// restored content is identical to the current snapshot.
+func (s *SettingsSyncStore) appendRevisionLocked(
+	userID, installationID, appVersion, contentHash string,
+	payload json.RawMessage,
+) domain.SettingsSyncSnapshot {
+	userState := s.state.Users[userID]
+	currentRevision := int64(0)
+	if userState.Current != nil {
+		currentRevision = userState.Current.Revision
+	}
+
 	next := domain.SettingsSyncSnapshot{
 		Revision:                currentRevision + 1,
-		UpdatedAt:               now,
+		UpdatedAt:               time.Now().UTC(),
 		UpdatedByInstallationID: installationID,
 		AppVersion:              appVersion,
 		ContentHash:             contentHash,
@@ -92,15 +110,7 @@ func (s *SettingsSyncStore) putLocked(
 	}
 	userState.Current = &next
 	s.state.Users[userID] = userState
-	if err := s.persistLocked(); err != nil {
-		if hadUserState {
-			s.state.Users[userID] = previousUserState
-		} else {
-			delete(s.state.Users, userID)
-		}
-		return domain.SettingsSyncSnapshot{}, err
-	}
-	return cloneSettingsSyncSnapshot(next), nil
+	return cloneSettingsSyncSnapshot(next)
 }
 
 func (s *SettingsSyncStore) History(userID string) []domain.SettingsSyncSnapshot {
@@ -149,24 +159,9 @@ func (s *SettingsSyncStore) Restore(
 	if source == nil {
 		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncRevisionNotFound
 	}
-	currentRevision := int64(0)
-	if userState.Current != nil {
-		currentRevision = userState.Current.Revision
-	}
-	return s.putLocked(
-		userID,
-		installationID,
-		currentRevision,
-		true,
-		source.AppVersion,
-		source.ContentHash,
-		source.Payload,
-	)
+	return s.appendRevisionLocked(userID, installationID, source.AppVersion, source.ContentHash, source.Payload), nil
 }
 
-func (s *SettingsSyncStore) persistLocked() error {
-	return nil
-}
 func cloneSettingsSyncSnapshot(snapshot domain.SettingsSyncSnapshot) domain.SettingsSyncSnapshot {
 	snapshot.Payload = append(json.RawMessage(nil), snapshot.Payload...)
 	return snapshot

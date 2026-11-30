@@ -14,7 +14,8 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
-func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
+func openIntegrationStorage(t *testing.T, authKey string) *PostgresStorage {
+	t.Helper()
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("TEST_DATABASE_URL is not configured")
@@ -29,11 +30,17 @@ func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
 		DatabaseMaxConnIdleTime: time.Minute,
 		DatabaseConnectTimeout:  10 * time.Second,
 		DatabaseMigrate:         true,
+		AuthEncryptionKey:       authKey,
 	})
 	if err != nil {
 		t.Fatalf("open PostgreSQL storage: %v", err)
 	}
-	t.Cleanup(func() { storage.Close() })
+	t.Cleanup(storage.Close)
+	return storage
+}
+
+func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
+	storage := openIntegrationStorage(t, "")
 
 	installationID := "integration-" + time.Now().UTC().Format("20060102150405.000000000")
 	secret := "integration-device-secret"
@@ -81,31 +88,15 @@ func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
 	if _, err := storage.Authenticate(installationID, "wrong-secret"); !errors.Is(err, domain.ErrDeviceSecretMismatch) {
 		t.Fatalf("wrong secret error = %v, want ErrDeviceSecretMismatch", err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	if err := storage.Ping(ctx); err != nil {
 		t.Fatalf("ping PostgreSQL: %v", err)
 	}
 }
 
 func TestPostgresSettingsFirstWriteSerializes(t *testing.T) {
-	databaseURL := os.Getenv("TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("TEST_DATABASE_URL is not configured")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	storage, err := OpenPostgresStorage(ctx, config.Config{
-		DatabaseURL:             databaseURL,
-		DatabaseMaxConns:        4,
-		DatabaseMinConns:        1,
-		DatabaseMaxConnLifetime: 10 * time.Minute,
-		DatabaseMaxConnIdleTime: time.Minute,
-		DatabaseConnectTimeout:  10 * time.Second,
-		DatabaseMigrate:         true,
-	})
-	if err != nil {
-		t.Fatalf("open PostgreSQL storage: %v", err)
-	}
-	t.Cleanup(func() { storage.Close() })
+	storage := openIntegrationStorage(t, "")
 
 	userID := "settings-concurrency-" + time.Now().UTC().Format("20060102150405.000000000")
 	t.Cleanup(func() {
@@ -155,26 +146,7 @@ func TestPostgresSettingsFirstWriteSerializes(t *testing.T) {
 }
 
 func TestPostgresCreateSessionRejectsSecretReplacement(t *testing.T) {
-	databaseURL := os.Getenv("TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("TEST_DATABASE_URL is not configured")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	storage, err := OpenPostgresStorage(ctx, config.Config{
-		DatabaseURL:             databaseURL,
-		DatabaseMaxConns:        4,
-		DatabaseMinConns:        1,
-		DatabaseMaxConnLifetime: 10 * time.Minute,
-		DatabaseMaxConnIdleTime: time.Minute,
-		DatabaseConnectTimeout:  10 * time.Second,
-		DatabaseMigrate:         true,
-		AuthEncryptionKey:       base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")),
-	})
-	if err != nil {
-		t.Fatalf("open PostgreSQL storage: %v", err)
-	}
-	t.Cleanup(func() { storage.Close() })
+	storage := openIntegrationStorage(t, base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
 
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
 	installationID := "auth-binding-" + suffix

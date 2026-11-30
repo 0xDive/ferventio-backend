@@ -25,7 +25,7 @@ func (s *Store) Upsert(registration domain.Registration) error {
 	defer s.mu.Unlock()
 
 	providedSecret := registration.DeviceSecret
-	if providedSecret == "" {
+	if strings.TrimSpace(registration.InstallationID) == "" || providedSecret == "" {
 		return domain.ErrDeviceSecretMismatch
 	}
 	if existing, ok := s.registrations[registration.InstallationID]; ok &&
@@ -34,11 +34,7 @@ func (s *Store) Upsert(registration domain.Registration) error {
 	}
 	registration.DeviceSecretHash = security.HashSecret(providedSecret)
 	registration.DeviceSecret = ""
-	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		cloneNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-		)
+	registration = cloneRegistration(registration)
 	s.registrations[registration.InstallationID] = registration
 	return s.persistLocked()
 }
@@ -48,19 +44,7 @@ func (s *Store) List() []domain.Registration {
 	defer s.mu.RUnlock()
 	result := make([]domain.Registration, 0, len(s.registrations))
 	for _, registration := range s.registrations {
-		registration.DeviceSecret = ""
-		registration.DeviceSecretHash = ""
-		registration.ChannelIDs = append([]string(nil), registration.ChannelIDs...)
-		registration.ModeratorChannelIDs = append([]string(nil), registration.ModeratorChannelIDs...)
-		registration.NotificationRules = append([]string(nil), registration.NotificationRules...)
-		registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-		registration.NotificationChannelMutedUntilEpochMillis =
-			cloneNotificationChannelMutedUntilEpochMillis(
-				registration.NotificationChannelMutedUntilEpochMillis,
-			)
-		registration.HighlightPhrases = append([]string(nil), registration.HighlightPhrases...)
-		registration.SelectedUserLogins = append([]string(nil), registration.SelectedUserLogins...)
-		result = append(result, registration)
+		result = append(result, publicRegistration(registration))
 	}
 	return result
 }
@@ -72,14 +56,7 @@ func (s *Store) Get(installationID string) (domain.Registration, error) {
 	if !ok {
 		return domain.Registration{}, domain.ErrRegistrationNotFound
 	}
-	registration.DeviceSecret = ""
-	registration.DeviceSecretHash = ""
-	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		cloneNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-		)
-	return registration, nil
+	return publicRegistration(registration), nil
 }
 
 func (s *Store) Authenticate(installationID, deviceSecret string) (domain.Registration, error) {
@@ -92,14 +69,7 @@ func (s *Store) Authenticate(installationID, deviceSecret string) (domain.Regist
 	if !registrationSecretMatches(registration, deviceSecret) {
 		return domain.Registration{}, domain.ErrDeviceSecretMismatch
 	}
-	registration.DeviceSecret = ""
-	registration.DeviceSecretHash = ""
-	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		cloneNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-		)
-	return registration, nil
+	return publicRegistration(registration), nil
 }
 
 func (s *Store) Delete(installationID, deviceSecret string) error {
@@ -146,6 +116,28 @@ func (s *Store) DeleteForAccount(userID string, installationIDs []string) ([]str
 		return nil, err
 	}
 	return removed, nil
+}
+
+// Registration snapshots must not share mutable slices or maps with callers.
+// PostgreSQL returns detached values; the in-memory adapter must do the same.
+func cloneRegistration(registration domain.Registration) domain.Registration {
+	registration.ChannelIDs = append([]string(nil), registration.ChannelIDs...)
+	registration.ModeratorChannelIDs = append([]string(nil), registration.ModeratorChannelIDs...)
+	registration.NotificationRules = append([]string(nil), registration.NotificationRules...)
+	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
+	registration.NotificationChannelMutedUntilEpochMillis =
+		cloneNotificationChannelMutedUntilEpochMillis(
+			registration.NotificationChannelMutedUntilEpochMillis,
+		)
+	registration.HighlightPhrases = append([]string(nil), registration.HighlightPhrases...)
+	registration.SelectedUserLogins = append([]string(nil), registration.SelectedUserLogins...)
+	return registration
+}
+
+func publicRegistration(registration domain.Registration) domain.Registration {
+	registration.DeviceSecret = ""
+	registration.DeviceSecretHash = ""
+	return cloneRegistration(registration)
 }
 
 func cloneNotificationChannelMutedUntilEpochMillis(value map[string]int64) map[string]int64 {
