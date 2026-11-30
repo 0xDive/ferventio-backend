@@ -17,7 +17,7 @@ Ferventio Backend is a single Go service for the Android and iOS clients. Postgr
 | `internal/storage/postgres` | Durable repository implementations, transactions, migrations, legacy import | config, domain, security |
 | `internal/storage/memory` | Isolated test adapters, never a production fallback | config, domain, security |
 
-The table shows direct package relationships, not every allowed edge. The machine-readable policy in [check-imports.go](../scripts/architecture/check-imports.go) is authoritative for allowed imports. The CI and local architecture entry point is [check-package-boundaries.sh](../scripts/architecture/check-package-boundaries.sh); it parses Go imports (including build-tagged files), distinguishes production from tests and retains the SQL and Compose checks. The Go compiler rejects package cycles. Cross-group edges must not be added without an explicit policy decision. Test-only memory imports are allowed in application, PostgreSQL contract tests and the backend command's tests.
+The table shows direct package relationships, not every allowed edge. The machine-readable policy in [check-imports.go](../scripts/architecture/check-imports.go) is authoritative for allowed imports. The CI and local architecture entry point is [check-package-boundaries.sh](../scripts/architecture/check-package-boundaries.sh); it parses Go source (including build-tagged files), distinguishes production from tests, rejects internal dot imports and direct canonical re-exports in production application/storage packages, and retains the SQL and Compose checks. The architecture gate also requires the Docker builder Go version to match the explicit go.mod toolchain directive. The Go compiler rejects package cycles. Cross-group edges must not be added without an explicit policy decision. Test-only memory imports are allowed in application, PostgreSQL contract tests and the backend command's tests.
 
 Production construction is `application.New(application.Dependencies{...})` with concrete repositories supplied by the caller. Focused application tests use `newTestServer` in a `_test.go` file. The application must never open or select a concrete repository.
 
@@ -36,7 +36,7 @@ Production construction is `application.New(application.Dependencies{...})` with
 | Twitch metadata | Twitch API; process-local client/cache | `twitch_metadata.go` |
 | Deployment config and secrets | `internal/config`, with documented environment interface | Loaded at startup; example file and Compose are deployment inputs, not alternate business-rule implementations |
 
-The memory adapters simulate repository behavior for tests; they are not another authority for durable state. The legacy JSON import is a real compatibility contract, not an active storage backend.
+The memory adapters simulate repository behavior for tests; they are not another authority for durable state. The shared [repository contract tests](../internal/storage/postgres/repository_contract_test.go) exercise both implementations through the same domain interfaces, beginning with registrations and settings. Registration snapshots are detached from stored mutable state and redact secrets. A settings put with the current content hash is idempotent after revision validation; restore creates a new revision, even if the restored content is already current. The legacy JSON import is a real compatibility contract, not an active storage backend.
 
 ## PostgreSQL and external contracts
 
@@ -50,4 +50,4 @@ The HTTP API is versioned under `/v1`. Service semantic versions do not renumber
 
 Database uniqueness constraints protect durable deduplication and settings revisions, but rate limiting and reconciliation coordination remain process-local. Use one replica during the beta. Horizontal scaling, auth-key rotation and breaking data migrations are separate product/operational decisions. See [operations.md](operations.md).
 
-For governance history, reviewed deviations and the next work packages, see [architecture-convergence.md](architecture-convergence.md). Decisions are recorded in [ADR 0001](adr/0001-explicit-adapters-and-canonical-primitives.md).
+For governance history, reviewed deviations and the next work packages, see [architecture-convergence.md](architecture-convergence.md). Decisions are recorded in [ADR 0001](adr/0001-explicit-adapters-and-canonical-primitives.md) and [ADR 0002](adr/0002-canonical-domain-and-repository-contracts.md).
