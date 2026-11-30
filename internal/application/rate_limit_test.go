@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -189,5 +190,17 @@ func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
 		if record.Action == "eventsub.verify" && len(record.EventID) > 256 {
 			t.Fatalf("oversized EventSub ID reached audit log: %d", len(record.EventID))
 		}
+	}
+}
+
+func TestRateLimiterUsesCanonicalCapacityDefaults(t *testing.T) {
+	for _, limiter := range []*rateLimiter{newRateLimiter(0, 0), newRateLimiter(-1, -time.Second)} {
+		if limiter.maxKeys != config.DefaultRateLimitMaxKeys || limiter.idleTTL != config.DefaultRateLimitIdleTTL {
+			t.Fatalf("unexpected defaults: maxKeys=%d idleTTL=%s", limiter.maxKeys, limiter.idleTTL)
+		}
+	}
+	limiter := newRateLimiter(100, time.Hour)
+	if limiter.maxKeys != 100 || limiter.idleTTL != time.Hour {
+		t.Fatal("explicit limiter configuration was overridden")
 	}
 }

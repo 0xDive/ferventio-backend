@@ -94,7 +94,7 @@ func New(deps Dependencies) *Server {
 		metadata:          newTwitchMetadataClient(deps.Config),
 		preAuthSockets:    make(chan struct{}, maxPreAuthSockets),
 		oauth:             newTwitchOAuthClient(deps.Config, deps.Auth),
-		rateLimiter:       newRateLimiter(rateLimitMaxKeys(deps.Config), rateLimitIdleTTL(deps.Config)),
+		rateLimiter:       newRateLimiter(deps.Config.RateLimitMaxKeys, deps.Config.RateLimitIdleTTL),
 		rateLimitGeneralPolicy: rateLimitPolicy{
 			name:      "general_ip",
 			perMinute: rateLimitGeneralPerMinute(deps.Config),

@@ -55,10 +55,10 @@ type rateLimiter struct {
 
 func newRateLimiter(maxKeys int, idleTTL time.Duration) *rateLimiter {
 	if maxKeys <= 0 {
-		maxKeys = 50_000
+		maxKeys = configpkg.DefaultRateLimitMaxKeys
 	}
 	if idleTTL <= 0 {
-		idleTTL = 30 * time.Minute
+		idleTTL = configpkg.DefaultRateLimitIdleTTL
 	}
 	return &rateLimiter{
 		buckets: make(map[string]rateLimitBucket),
@@ -435,18 +435,4 @@ func rateLimitAdminBurst(cfg Config) int {
 		return cfg.RateLimitAdminBurst
 	}
 	return configpkg.DefaultRateLimitAdminBurst
-}
-
-func rateLimitMaxKeys(cfg Config) int {
-	if cfg.RateLimitMaxKeys > 0 {
-		return cfg.RateLimitMaxKeys
-	}
-	return configpkg.DefaultRateLimitMaxKeys
-}
-
-func rateLimitIdleTTL(cfg Config) time.Duration {
-	if cfg.RateLimitIdleTTL > 0 {
-		return cfg.RateLimitIdleTTL
-	}
-	return configpkg.DefaultRateLimitIdleTTL
 }
