@@ -42,7 +42,7 @@ func checkRegistrationContract(t *testing.T, store domain.RegistrationRepository
 			"123": {"reply"},
 		},
 		NotificationChannelMutedUntilEpochMillis: map[string]int64{"123": 12345},
-		UpdatedAt: time.Now().UTC(),
+		UpdatedAt:                                time.Now().UTC(),
 	}
 	if err := store.Upsert(registration); err != nil {
 		t.Fatal(err)
