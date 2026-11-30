@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t *testing.T) {
@@ -24,7 +26,7 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 	defer twitch.Close()
 
 	cfg := reauthorizationTestConfig(twitch.URL)
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,11 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 		t.Fatal(err)
 	}
 
-	server := NewServer(cfg, nil, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   store,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	response := completeReauthorization(t, server, installationID, deviceSecret, code, state)
 	if response.Code != http.StatusBadGateway {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
@@ -125,7 +131,7 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	defer twitch.Close()
 
 	cfg := reauthorizationTestConfig(twitch.URL)
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +189,11 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 		t.Fatal(err)
 	}
 
-	server := NewServer(cfg, nil, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   store,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	response := completeReauthorization(t, server, installationID, deviceSecret, code, state)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())

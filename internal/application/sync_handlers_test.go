@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestValidateSettingsSyncPayloadVersions(t *testing.T) {
@@ -48,7 +50,7 @@ func TestValidateSettingsSyncPayloadVersions(t *testing.T) {
 
 func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	tempDir := t.TempDir()
-	authStore, err := OpenAuthStore(filepath.Join(tempDir, "auth.json"), testAuthKey())
+	authStore, err := memory.OpenAuthStore(filepath.Join(tempDir, "auth.json"), testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,20 +76,16 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	syncStore, err := OpenSettingsSyncStore(filepath.Join(tempDir, "settings-sync.json"))
+	syncStore, err := memory.OpenSettingsSyncStore(filepath.Join(tempDir, "settings-sync.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServerWithStores(
-		Config{AuthSessionTTL: time.Hour},
-		nil,
-		authStore,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		nil,
-		nil,
-		syncStore,
-	)
+	server := newTestServer(Dependencies{
+		Config:   Config{AuthSessionTTL: time.Hour},
+		Auth:     authStore,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Settings: syncStore,
+	})
 	handler := server.Handler()
 
 	do := func(method, path string, body []byte) *httptest.ResponseRecorder {

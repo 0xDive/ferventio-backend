@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"reflect"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
@@ -51,7 +53,7 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +160,7 @@ func TestModeratedChannelIDsUsesVerifiedHelixPages(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +216,7 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}

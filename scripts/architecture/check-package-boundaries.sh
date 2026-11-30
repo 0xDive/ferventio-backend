@@ -18,8 +18,8 @@ for package in domain config push security storage; do
   fi
 done
 
-if grep -R --include='*.go' -n 'internal/storage/memory' cmd/ferventio-backend >/dev/null 2>&1; then
-  fail "production composition root imports the in-memory test adapter"
+if grep -R --include='*.go' --exclude='*_test.go' -n 'internal/storage/memory' cmd internal >/dev/null 2>&1; then
+  fail "non-test Go code imports the in-memory test adapter"
 fi
 
 if ! grep -R --include='*.go' -n 'storage/postgres' cmd/ferventio-backend >/dev/null 2>&1; then

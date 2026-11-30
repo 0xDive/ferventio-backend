@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 type retryTestSender struct {
@@ -26,7 +28,7 @@ func (s *retryTestSender) Send(context.Context, Registration, Notification) erro
 }
 
 func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
-	store, err := OpenStore("")
+	store, err := memory.OpenStore("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,9 +40,16 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliveries := newMemoryDeliveryStore()
+	deliveries := memory.NewDeliveryStore()
 	sender := &retryTestSender{failures: 1}
-	server := NewServerWithStores(Config{}, store, nil, sender, newDiscardLogger(), deliveries, newMemoryAuditStore())
+	server := newTestServer(Dependencies{
+		Config:        Config{},
+		Registrations: store,
+		Sender:        sender,
+		Logger:        newDiscardLogger(),
+		Deliveries:    deliveries,
+		Audit:         memory.NewAuditStore(),
+	})
 	if err := server.deliverToRegistration(context.Background(), stored, Notification{
 		EventID: "event-1", Type: "mention", Title: "title", Body: "body",
 	}); err != nil {
@@ -64,7 +73,7 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 }
 
 func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
-	store, err := OpenStore("")
+	store, err := memory.OpenStore("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +86,7 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 	if err := store.Upsert(registration); err != nil {
 		t.Fatal(err)
 	}
-	deliveries := newMemoryDeliveryStore()
+	deliveries := memory.NewDeliveryStore()
 	now := time.Now().UTC()
 	for index, eventID := range []string{"event-1", "event-2"} {
 		if _, _, err := deliveries.Enqueue(DeliveryRecord{
@@ -99,15 +108,14 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 		}
 	}
 	sender := &retryTestSender{failures: 2}
-	server := NewServerWithStores(
-		Config{},
-		store,
-		nil,
-		sender,
-		newDiscardLogger(),
-		deliveries,
-		newMemoryAuditStore(),
-	)
+	server := newTestServer(Dependencies{
+		Config:        Config{},
+		Registrations: store,
+		Sender:        sender,
+		Logger:        newDiscardLogger(),
+		Deliveries:    deliveries,
+		Audit:         memory.NewAuditStore(),
+	})
 	server.flushPending(registration.InstallationID)
 	if sender.calls != 1 {
 		t.Fatalf("sender calls = %d, want 1 after first transport failure", sender.calls)

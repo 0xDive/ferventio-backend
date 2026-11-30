@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestAssignUserChatChannelsKeepsModeratedChannelsOnUserTransport(t *testing.T) {
@@ -76,10 +78,10 @@ func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
 }
 
 func TestEnqueueUserChatEventDeduplicatesAcrossUserSessions(t *testing.T) {
-	deliveries := newMemoryDeliveryStore()
+	deliveries := memory.NewDeliveryStore()
 	server := &Server{
 		deliveries:    deliveries,
-		audit:         newMemoryAuditStore(),
+		audit:         memory.NewAuditStore(),
 		eventQueue:    make(chan queuedEventSub, 4),
 		eventInFlight: map[string]struct{}{},
 		eventMu:       sync.Mutex{},

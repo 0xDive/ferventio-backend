@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestRateLimiterTokenBucketAndRetryAfter(t *testing.T) {
@@ -80,16 +82,12 @@ func TestAuthIPRateLimitReturns429AndAudit(t *testing.T) {
 		RateLimitMaxKeys:               100,
 		RateLimitIdleTTL:               time.Hour,
 	}
-	audit := newMemoryAuditStore()
-	server := NewServerWithStores(
-		cfg,
-		nil,
-		nil,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		nil,
-		audit,
-	)
+	audit := memory.NewAuditStore()
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Audit:  audit,
+	})
 	handler := server.Handler()
 	first := httptest.NewRecorder()
 	handler.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/v1/auth/mobile/browser", nil))
@@ -124,7 +122,10 @@ func TestEventSubWebhookIsExemptFromGenericIPLimit(t *testing.T) {
 		RateLimitAdminPerMinute:        60,
 		RateLimitAdminBurst:            1,
 	}
-	server := NewServer(cfg, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	handler := server.Handler()
 	for attempt := 0; attempt < 3; attempt++ {
 		response := httptest.NewRecorder()
@@ -158,16 +159,12 @@ func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
 		RateLimitMaxKeys:               100,
 		RateLimitIdleTTL:               time.Hour,
 	}
-	audit := newMemoryAuditStore()
-	server := NewServerWithStores(
-		cfg,
-		nil,
-		nil,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		nil,
-		audit,
-	)
+	audit := memory.NewAuditStore()
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Audit:  audit,
+	})
 	handler := server.Handler()
 	for attempt := 0; attempt < eventSubInvalidBurst+1; attempt++ {
 		request := httptest.NewRequest(http.MethodPost, "/v1/eventsub/webhook", strings.NewReader("{}"))

@@ -63,19 +63,9 @@ type Dependencies struct {
 }
 
 // New creates the application using explicit ports and adapters.
+// Deliveries, Audit and Settings must be supplied by the caller; no storage
+// implementation is selected by the application.
 func New(deps Dependencies) *Server {
-	deliveries := deps.Deliveries
-	if deliveries == nil {
-		deliveries = newMemoryDeliveryStore()
-	}
-	audit := deps.Audit
-	if audit == nil {
-		audit = newMemoryAuditStore()
-	}
-	settingsSync := deps.Settings
-	if settingsSync == nil {
-		settingsSync = newMemorySettingsSyncStore()
-	}
 	readiness := deps.Readiness
 	if readiness == nil {
 		if checker, ok := deps.Registrations.(ReadinessChecker); ok {
@@ -91,9 +81,9 @@ func New(deps Dependencies) *Server {
 		store:             deps.Registrations,
 		authStore:         deps.Auth,
 		sender:            deps.Sender,
-		deliveries:        deliveries,
-		audit:             audit,
-		settingsSync:      settingsSync,
+		deliveries:        deps.Deliveries,
+		audit:             deps.Audit,
+		settingsSync:      deps.Settings,
 		readiness:         readiness,
 		hub:               NewPushHub(),
 		eventQueue:        make(chan queuedEventSub, 1_024),
@@ -126,48 +116,6 @@ func New(deps Dependencies) *Server {
 		},
 		log: logger,
 	}
-}
-
-// NewServer is retained for focused unit tests. Production code should use New with
-// explicit Dependencies.
-func NewServer(
-	cfg Config,
-	store RegistrationRepository,
-	authStore AuthRepository,
-	sender PushSender,
-	logger *slog.Logger,
-	deliveryStores ...DeliveryRepository,
-) *Server {
-	var deliveries DeliveryRepository
-	if len(deliveryStores) > 0 {
-		deliveries = deliveryStores[0]
-	}
-	return New(Dependencies{
-		Config: cfg, Registrations: store, Auth: authStore, Sender: sender,
-		Deliveries: deliveries, Logger: logger,
-	})
-}
-
-// NewServerWithStores is retained for compatibility with the existing unit-test
-// fixtures. New production wiring should use New.
-func NewServerWithStores(
-	cfg Config,
-	store RegistrationRepository,
-	authStore AuthRepository,
-	sender PushSender,
-	logger *slog.Logger,
-	deliveries DeliveryRepository,
-	audit AuditRepository,
-	syncStores ...SettingsSyncRepository,
-) *Server {
-	var settings SettingsSyncRepository
-	if len(syncStores) > 0 {
-		settings = syncStores[0]
-	}
-	return New(Dependencies{
-		Config: cfg, Registrations: store, Auth: authStore, Sender: sender,
-		Deliveries: deliveries, Audit: audit, Settings: settings, Logger: logger,
-	})
 }
 
 func (s *Server) RunBackgroundWorkers(ctx context.Context) {

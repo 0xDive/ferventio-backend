@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func revocationTestConfig(twitchIDBaseURL string) Config {
@@ -61,19 +63,19 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 
 	cfg := revocationTestConfig(twitch.URL)
 	temporary := t.TempDir()
-	authStore, err := OpenAuthStore(filepath.Join(temporary, "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.OpenAuthStore(filepath.Join(temporary, "auth.json"), cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrationStore, err := OpenStore(filepath.Join(temporary, "registrations.json"))
+	registrationStore, err := memory.OpenStore(filepath.Join(temporary, "registrations.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliveryStore, err := OpenDeliveryStore(filepath.Join(temporary, "deliveries.json"))
+	deliveryStore, err := memory.OpenDeliveryStore(filepath.Join(temporary, "deliveries.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditStore := newMemoryAuditStore()
+	auditStore := memory.NewAuditStore()
 	now := time.Now().UTC()
 	installA1, secretA1 := "installation-a1", strings.Repeat("a", 48)
 	installA2, secretA2 := "installation-a2", strings.Repeat("c", 48)
@@ -130,15 +132,14 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 		}
 	}
 
-	server := NewServerWithStores(
-		cfg,
-		registrationStore,
-		authStore,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		deliveryStore,
-		auditStore,
-	)
+	server := newTestServer(Dependencies{
+		Config:        cfg,
+		Registrations: registrationStore,
+		Auth:          authStore,
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Deliveries:    deliveryStore,
+		Audit:         auditStore,
+	})
 	request := httptest.NewRequest(http.MethodDelete, "/v1/auth/sessions", nil)
 	request.Header.Set("Authorization", "Bearer "+tokenA1)
 	request.Header.Set("X-Installation-ID", installA1)
@@ -212,7 +213,7 @@ func TestRevokeAllMobileSessionsRejectsWrongBearerWithoutMutation(t *testing.T) 
 	}))
 	defer twitch.Close()
 	cfg := revocationTestConfig(twitch.URL)
-	authStore, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +227,11 @@ func TestRevokeAllMobileSessionsRejectsWrongBearerWithoutMutation(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(cfg, nil, authStore, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   authStore,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	request := httptest.NewRequest(http.MethodDelete, "/v1/auth/sessions", nil)
 	request.Header.Set("Authorization", "Bearer wrong-token")
 	request.Header.Set("X-Installation-ID", installationID)
@@ -254,7 +259,7 @@ func TestRevokeAccessTokenUsesFormEncodedBody(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer twitch.Close()
-	client := newTwitchOAuthClient(revocationTestConfig(twitch.URL), &AuthStore{})
+	client := newTwitchOAuthClient(revocationTestConfig(twitch.URL), &memory.AuthStore{})
 	if err := client.revokeAccessToken(context.Background(), authCredential{ID: "credential", AccessToken: "token+/="}); err != nil {
 		t.Fatal(err)
 	}

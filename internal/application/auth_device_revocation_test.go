@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
@@ -17,19 +19,19 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	cfg := revocationTestConfig("")
 	cfg.AuthSessionTTL = 365 * 24 * time.Hour
 	cfg.AuthLeaseTTL = time.Minute
-	authStore, err := OpenAuthStore(filepath.Join(temporary, "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.OpenAuthStore(filepath.Join(temporary, "auth.json"), cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrationStore, err := OpenStore(filepath.Join(temporary, "registrations.json"))
+	registrationStore, err := memory.OpenStore(filepath.Join(temporary, "registrations.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliveryStore, err := OpenDeliveryStore(filepath.Join(temporary, "deliveries.json"))
+	deliveryStore, err := memory.OpenDeliveryStore(filepath.Join(temporary, "deliveries.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditStore := newMemoryAuditStore()
+	auditStore := memory.NewAuditStore()
 
 	now := time.Now().UTC()
 	credential := authCredential{
@@ -98,15 +100,14 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 		}
 	}
 
-	server := NewServerWithStores(
-		cfg,
-		registrationStore,
-		authStore,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		deliveryStore,
-		auditStore,
-	)
+	server := newTestServer(Dependencies{
+		Config:        cfg,
+		Registrations: registrationStore,
+		Auth:          authStore,
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Deliveries:    deliveryStore,
+		Audit:         auditStore,
+	})
 	request := httptest.NewRequest(http.MethodDelete, "/v1/auth/device", nil)
 	request.Header.Set("Authorization", "Bearer "+targetToken)
 	request.Header.Set("X-Installation-ID", targetInstallation)
@@ -164,7 +165,7 @@ func TestRevokeMobileDeviceRejectsWrongDeviceSecretWithoutMutation(t *testing.T)
 	cfg := revocationTestConfig("")
 	cfg.AuthSessionTTL = 24 * time.Hour
 	cfg.AuthLeaseTTL = time.Minute
-	authStore, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +187,11 @@ func TestRevokeMobileDeviceRejectsWrongDeviceSecretWithoutMutation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(cfg, nil, authStore, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   authStore,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	wrongBearerRequest := httptest.NewRequest(http.MethodDelete, "/v1/auth/device", nil)
 	wrongBearerRequest.Header.Set("Authorization", "Bearer wrong-token")
 	wrongBearerRequest.Header.Set("X-Installation-ID", installationID)

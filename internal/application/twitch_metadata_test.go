@@ -117,7 +117,10 @@ func TestTwitchMetadataRejectsInvalidChannelID(t *testing.T) {
 }
 
 func TestTwitchMetadataHandlerDisabled(t *testing.T) {
-	server := NewServer(Config{}, nil, nil, nil, newDiscardLogger())
+	server := newTestServer(Dependencies{
+		Config: Config{},
+		Logger: newDiscardLogger(),
+	})
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/twitch/badges/global", nil)
 	server.Handler().ServeHTTP(recorder, request)

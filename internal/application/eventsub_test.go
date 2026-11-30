@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestVerifyEventSubMessage(t *testing.T) {
@@ -42,8 +44,8 @@ func TestEventSubWebhookChallengeResponse(t *testing.T) {
 	timestamp := now.Format(time.RFC3339Nano)
 	server := &Server{
 		cfg:        Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
-		deliveries: newMemoryDeliveryStore(),
-		audit:      newMemoryAuditStore(),
+		deliveries: memory.NewDeliveryStore(),
+		audit:      memory.NewAuditStore(),
 		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
@@ -78,8 +80,8 @@ func TestEventSubWebhookPersistsBeforeAcknowledgement(t *testing.T) {
 	timestamp := now.Format(time.RFC3339Nano)
 	server := &Server{
 		cfg:           Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
-		deliveries:    newMemoryDeliveryStore(),
-		audit:         newMemoryAuditStore(),
+		deliveries:    memory.NewDeliveryStore(),
+		audit:         memory.NewAuditStore(),
 		eventQueue:    make(chan queuedEventSub, 1),
 		eventInFlight: map[string]struct{}{},
 		eventMu:       sync.Mutex{},
@@ -364,13 +366,10 @@ func (r *failIfReadReader) Read(_ []byte) (int, error) {
 
 func TestEventSubMalformedHeadersRejectedBeforeBodyRead(t *testing.T) {
 	body := &failIfReadReader{}
-	server := NewServer(
-		Config{EventSubSecret: "eventsub-secret-value", RequestBodyMaxBytes: 64 << 10},
-		nil,
-		nil,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	)
+	server := newTestServer(Dependencies{
+		Config: Config{EventSubSecret: "eventsub-secret-value", RequestBodyMaxBytes: 64 << 10},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	request := httptest.NewRequest(http.MethodPost, "/v1/eventsub/webhook", body)
 	request.Header.Set("Twitch-Eventsub-Message-Id", strings.Repeat("x", 129))
 	request.Header.Set("Twitch-Eventsub-Message-Timestamp", time.Now().UTC().Format(time.RFC3339Nano))
