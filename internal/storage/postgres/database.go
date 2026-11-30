@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"crypto/aes"
 	"crypto/cipher"
 	"embed"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -73,7 +73,12 @@ func OpenPostgresStorage(ctx context.Context, cfg config.Config) (*PostgresStora
 
 	storage := &PostgresStorage{pool: pool}
 	if cfg.AuthEncryptionKey != "" {
-		aead, err := newAuthAEAD(cfg.AuthEncryptionKey)
+		key, err := config.DecodeAuthKey(cfg.AuthEncryptionKey)
+		if err != nil {
+			pool.Close()
+			return nil, err
+		}
+		aead, err := security.NewAESGCM(key)
 		if err != nil {
 			pool.Close()
 			return nil, err
@@ -87,22 +92,6 @@ func OpenPostgresStorage(ctx context.Context, cfg config.Config) (*PostgresStora
 		}
 	}
 	return storage, nil
-}
-
-func newAuthAEAD(base64Key string) (cipher.AEAD, error) {
-	key, err := config.DecodeAuthKey(base64Key)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("create auth cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("create auth AEAD: %w", err)
-	}
-	return aead, nil
 }
 
 func (s *PostgresStorage) Close() {

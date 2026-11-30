@@ -1,11 +1,11 @@
 package security
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestCredentialPrimitives(t *testing.T) {
@@ -37,11 +37,7 @@ func TestCredentialPrimitives(t *testing.T) {
 }
 
 func TestAuthValuePurposeBoundRoundTrip(t *testing.T) {
-	block, err := aes.NewCipher(make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := NewAESGCM(make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,5 +51,35 @@ func TestAuthValuePurposeBoundRoundTrip(t *testing.T) {
 	}
 	if _, err := Open(aead, "credential:refresh", value); err == nil {
 		t.Fatal("ciphertext accepted under a different purpose")
+	}
+}
+
+func TestOpenRejectsMalformedEncryptedValues(t *testing.T) {
+	aead, err := NewAESGCM(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAESGCM(make([]byte, 31)); err == nil {
+		t.Fatal("invalid AES key accepted")
+	}
+	value, err := Seal(aead, "credential:access", "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	cases := map[string]domain.EncryptedValue{
+		"empty nonce":     {Ciphertext: value.Ciphertext},
+		"invalid base64":  {Nonce: "!", Ciphertext: value.Ciphertext},
+		"short nonce":     {Nonce: encode(make([]byte, aead.NonceSize()-1)), Ciphertext: value.Ciphertext},
+		"long nonce":      {Nonce: encode(make([]byte, aead.NonceSize()+1)), Ciphertext: value.Ciphertext},
+		"bad ciphertext":  {Nonce: value.Nonce, Ciphertext: "!"},
+		"short ciphertext": {Nonce: value.Nonce, Ciphertext: encode([]byte{0})},
+	}
+	for name, encrypted := range cases {
+		t.Run(name, func(t *testing.T) {
+			if plaintext, err := Open(aead, "credential:access", encrypted); err == nil || plaintext != "" {
+				t.Fatal("malformed encrypted value was accepted")
+			}
+		})
 	}
 }

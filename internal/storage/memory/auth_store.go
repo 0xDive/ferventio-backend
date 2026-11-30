@@ -1,10 +1,8 @@
 package memory
 
 import (
-	"crypto/aes"
 	"crypto/cipher"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -26,13 +24,9 @@ func OpenAuthStore(_ string, base64Key string) (*AuthStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	block, err := aes.NewCipher(key)
+	aead, err := security.NewAESGCM(key)
 	if err != nil {
-		return nil, fmt.Errorf("create auth cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("create auth AEAD: %w", err)
+		return nil, err
 	}
 	return &AuthStore{
 		aead: aead,
