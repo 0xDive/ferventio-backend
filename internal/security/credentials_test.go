@@ -68,11 +68,11 @@ func TestOpenRejectsMalformedEncryptedValues(t *testing.T) {
 	}
 	encode := base64.RawURLEncoding.EncodeToString
 	cases := map[string]domain.EncryptedValue{
-		"empty nonce":     {Ciphertext: value.Ciphertext},
-		"invalid base64":  {Nonce: "!", Ciphertext: value.Ciphertext},
-		"short nonce":     {Nonce: encode(make([]byte, aead.NonceSize()-1)), Ciphertext: value.Ciphertext},
-		"long nonce":      {Nonce: encode(make([]byte, aead.NonceSize()+1)), Ciphertext: value.Ciphertext},
-		"bad ciphertext":  {Nonce: value.Nonce, Ciphertext: "!"},
+		"empty nonce":      {Ciphertext: value.Ciphertext},
+		"invalid base64":   {Nonce: "!", Ciphertext: value.Ciphertext},
+		"short nonce":      {Nonce: encode(make([]byte, aead.NonceSize()-1)), Ciphertext: value.Ciphertext},
+		"long nonce":       {Nonce: encode(make([]byte, aead.NonceSize()+1)), Ciphertext: value.Ciphertext},
+		"bad ciphertext":   {Nonce: value.Nonce, Ciphertext: "!"},
 		"short ciphertext": {Nonce: value.Nonce, Ciphertext: encode([]byte{0})},
 	}
 	for name, encrypted := range cases {
