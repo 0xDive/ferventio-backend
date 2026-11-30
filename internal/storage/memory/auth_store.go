@@ -3,16 +3,15 @@ package memory
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type AuthStore struct {
@@ -22,7 +21,7 @@ type AuthStore struct {
 }
 
 func OpenAuthStore(_ string, base64Key string) (*AuthStore, error) {
-	key, err := decodeAuthKey(base64Key)
+	key, err := config.DecodeAuthKey(base64Key)
 	if err != nil {
 		return nil, err
 	}
@@ -50,21 +49,21 @@ func (s *AuthStore) PutPending(state string, record pendingAuthRecord) error {
 	defer s.mu.Unlock()
 	s.cleanupExpiredLocked(time.Now().UTC())
 	for key, existing := range s.state.Pending {
-		if existing.InstallationID == record.InstallationID && secureHashEqual(existing.DeviceHash, record.DeviceHash) {
+		if existing.InstallationID == record.InstallationID && security.EqualHash(existing.DeviceHash, record.DeviceHash) {
 			delete(s.state.Pending, key)
 		}
 	}
 	if len(s.state.Pending) >= maxPendingAuthRecords {
 		return ErrAuthCapacity
 	}
-	s.state.Pending[hashSecret(state)] = record
+	s.state.Pending[security.HashSecret(state)] = record
 	return s.persistLocked()
 }
 
 func (s *AuthStore) GetPending(state string) (pendingAuthRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	record, ok := s.state.Pending[hashSecret(state)]
+	record, ok := s.state.Pending[security.HashSecret(state)]
 	if !ok {
 		return pendingAuthRecord{}, ErrAuthNotFound
 	}
@@ -77,7 +76,7 @@ func (s *AuthStore) GetPending(state string) (pendingAuthRecord, error) {
 func (s *AuthStore) ConsumePending(state string) (pendingAuthRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(state)
+	key := security.HashSecret(state)
 	record, ok := s.state.Pending[key]
 	if !ok {
 		return pendingAuthRecord{}, ErrAuthNotFound
@@ -96,14 +95,14 @@ func (s *AuthStore) PutHandoff(code string, record authHandoffRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, existing := range s.state.Handoffs {
-		if existing.InstallationID == record.InstallationID && secureHashEqual(existing.DeviceHash, record.DeviceHash) {
+		if existing.InstallationID == record.InstallationID && security.EqualHash(existing.DeviceHash, record.DeviceHash) {
 			delete(s.state.Handoffs, key)
 		}
 	}
-	s.state.Handoffs[hashSecret(code)] = record
+	s.state.Handoffs[security.HashSecret(code)] = record
 	s.cleanupExpiredLocked(time.Now().UTC())
 	if len(s.state.Handoffs) > maxAuthHandoffs {
-		delete(s.state.Handoffs, hashSecret(code))
+		delete(s.state.Handoffs, security.HashSecret(code))
 		s.cleanupExpiredLocked(time.Now().UTC())
 		if err := s.persistLocked(); err != nil {
 			return err
@@ -116,7 +115,7 @@ func (s *AuthStore) PutHandoff(code string, record authHandoffRecord) error {
 func (s *AuthStore) ConsumeHandoff(code, installationID, deviceSecret, state string) (authHandoffRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(code)
+	key := security.HashSecret(code)
 	record, ok := s.state.Handoffs[key]
 	if !ok {
 		return authHandoffRecord{}, ErrAuthNotFound
@@ -126,10 +125,10 @@ func (s *AuthStore) ConsumeHandoff(code, installationID, deviceSecret, state str
 		_ = s.persistLocked()
 		return authHandoffRecord{}, ErrAuthExpired
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
 		return authHandoffRecord{}, ErrAuthDeviceMismatch
 	}
-	if !secureHashEqual(record.StateHash, hashSecret(state)) {
+	if !security.EqualHash(record.StateHash, security.HashSecret(state)) {
 		return authHandoffRecord{}, ErrAuthStateMismatch
 	}
 	delete(s.state.Handoffs, key)
@@ -162,11 +161,11 @@ func (s *AuthStore) PutCredentialAndHandoff(
 		return err
 	}
 	for key, existing := range s.state.Handoffs {
-		if existing.InstallationID == record.InstallationID && secureHashEqual(existing.DeviceHash, record.DeviceHash) {
+		if existing.InstallationID == record.InstallationID && security.EqualHash(existing.DeviceHash, record.DeviceHash) {
 			delete(s.state.Handoffs, key)
 		}
 	}
-	handoffKey := hashSecret(code)
+	handoffKey := security.HashSecret(code)
 	s.state.Handoffs[handoffKey] = record
 	s.cleanupExpiredLocked(time.Now().UTC())
 	if len(s.state.Handoffs) > maxAuthHandoffs {
@@ -181,11 +180,11 @@ func (s *AuthStore) PutCredentialAndHandoff(
 }
 
 func (s *AuthStore) setCredentialLocked(credential authCredential) error {
-	access, err := s.seal(credential.ID+":access", credential.AccessToken)
+	access, err := security.Seal(s.aead, credential.ID+":access", credential.AccessToken)
 	if err != nil {
 		return err
 	}
-	refresh, err := s.seal(credential.ID+":refresh", credential.RefreshToken)
+	refresh, err := security.Seal(s.aead, credential.ID+":refresh", credential.RefreshToken)
 	if err != nil {
 		return err
 	}
@@ -211,11 +210,11 @@ func (s *AuthStore) GetCredential(id string) (authCredential, error) {
 	if !ok {
 		return authCredential{}, ErrAuthNotFound
 	}
-	access, err := s.open(id+":access", record.AccessToken)
+	access, err := security.Open(s.aead, id+":access", record.AccessToken)
 	if err != nil {
 		return authCredential{}, err
 	}
-	refresh, err := s.open(id+":refresh", record.RefreshToken)
+	refresh, err := security.Open(s.aead, id+":refresh", record.RefreshToken)
 	if err != nil {
 		return authCredential{}, err
 	}
@@ -237,21 +236,21 @@ func (s *AuthStore) CredentialForInstallation(installationID, deviceSecret strin
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := time.Now().UTC()
-	deviceHash := hashSecret(deviceSecret)
+	deviceHash := security.HashSecret(deviceSecret)
 	for _, session := range s.state.Sessions {
 		if session.InstallationID != installationID || now.After(session.ExpiresAt) ||
-			!secureHashEqual(session.DeviceHash, deviceHash) {
+			!security.EqualHash(session.DeviceHash, deviceHash) {
 			continue
 		}
 		record, ok := s.state.Credentials[session.CredentialID]
 		if !ok {
 			return authCredential{}, ErrAuthNotFound
 		}
-		access, err := s.open(record.ID+":access", record.AccessToken)
+		access, err := security.Open(s.aead, record.ID+":access", record.AccessToken)
 		if err != nil {
 			return authCredential{}, err
 		}
-		refresh, err := s.open(record.ID+":refresh", record.RefreshToken)
+		refresh, err := security.Open(s.aead, record.ID+":refresh", record.RefreshToken)
 		if err != nil {
 			return authCredential{}, err
 		}
@@ -278,10 +277,10 @@ func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret str
 		return "", time.Time{}, ErrAuthNotFound
 	}
 	now := time.Now().UTC()
-	expectedDeviceHash := hashSecret(deviceSecret)
+	expectedDeviceHash := security.HashSecret(deviceSecret)
 	for _, existing := range s.state.Sessions {
 		if existing.InstallationID == installationID && !now.After(existing.ExpiresAt) &&
-			!secureHashEqual(existing.DeviceHash, expectedDeviceHash) {
+			!security.EqualHash(existing.DeviceHash, expectedDeviceHash) {
 			return "", time.Time{}, ErrAuthDeviceMismatch
 		}
 	}
@@ -293,12 +292,12 @@ func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret str
 	if len(s.state.Sessions) >= maxAuthSessions {
 		return "", time.Time{}, ErrAuthCapacity
 	}
-	token, err := randomToken("fsv1_", 32)
+	token, err := security.RandomToken("fsv1_", 32)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	expiresAt := now.Add(ttl)
-	s.state.Sessions[hashSecret(token)] = authSessionRecord{
+	s.state.Sessions[security.HashSecret(token)] = authSessionRecord{
 		CredentialID:   credentialID,
 		InstallationID: installationID,
 		DeviceHash:     expectedDeviceHash,
@@ -315,7 +314,7 @@ func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret str
 func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, renewTTL time.Duration) (authSessionRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(token)
+	key := security.HashSecret(token)
 	record, ok := s.state.Sessions[key]
 	if !ok {
 		return authSessionRecord{}, ErrAuthNotFound
@@ -329,7 +328,7 @@ func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, r
 		_ = s.persistLocked()
 		return authSessionRecord{}, ErrAuthExpired
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
 		return authSessionRecord{}, ErrAuthDeviceMismatch
 	}
 	if renewTTL > 0 && record.ExpiresAt.Before(now.Add(renewTTL/2)) {
@@ -349,11 +348,11 @@ func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, r
 func (s *AuthStore) SessionAccount(token, installationID, deviceSecret string) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	record, ok := s.state.Sessions[hashSecret(token)]
+	record, ok := s.state.Sessions[security.HashSecret(token)]
 	if !ok {
 		return "", false, ErrAuthNotFound
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
 		return "", false, ErrAuthDeviceMismatch
 	}
 	credential, ok := s.state.Credentials[record.CredentialID]
@@ -366,12 +365,12 @@ func (s *AuthStore) SessionAccount(token, installationID, deviceSecret string) (
 func (s *AuthStore) DeleteSession(token, installationID, deviceSecret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(token)
+	key := security.HashSecret(token)
 	record, ok := s.state.Sessions[key]
 	if !ok {
 		return ErrAuthNotFound
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
 		return ErrAuthDeviceMismatch
 	}
 	delete(s.state.Sessions, key)
@@ -386,14 +385,14 @@ func (s *AuthStore) DeleteSession(token, installationID, deviceSecret string) er
 func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	deviceHash := hashSecret(deviceSecret)
+	deviceHash := security.HashSecret(deviceSecret)
 	foundInstallation := false
 	for _, session := range s.state.Sessions {
 		if session.InstallationID != installationID {
 			continue
 		}
 		foundInstallation = true
-		if secureHashEqual(session.DeviceHash, deviceHash) {
+		if security.EqualHash(session.DeviceHash, deviceHash) {
 			return true, nil
 		}
 	}
@@ -402,7 +401,7 @@ func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bo
 			continue
 		}
 		foundInstallation = true
-		if secureHashEqual(pending.DeviceHash, deviceHash) {
+		if security.EqualHash(pending.DeviceHash, deviceHash) {
 			return true, nil
 		}
 	}
@@ -411,7 +410,7 @@ func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bo
 			continue
 		}
 		foundInstallation = true
-		if secureHashEqual(handoff.DeviceHash, deviceHash) {
+		if security.EqualHash(handoff.DeviceHash, deviceHash) {
 			return true, nil
 		}
 	}
@@ -427,14 +426,14 @@ func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bo
 func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	deviceHash := hashSecret(deviceSecret)
+	deviceHash := security.HashSecret(deviceSecret)
 	removedSessions := 0
 	mutated := false
 	for key, session := range s.state.Sessions {
 		if session.InstallationID != installationID {
 			continue
 		}
-		if !secureHashEqual(session.DeviceHash, deviceHash) {
+		if !security.EqualHash(session.DeviceHash, deviceHash) {
 			return 0, ErrAuthDeviceMismatch
 		}
 		removedSessions++
@@ -445,7 +444,7 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 		if pending.InstallationID != installationID {
 			continue
 		}
-		if !secureHashEqual(pending.DeviceHash, deviceHash) {
+		if !security.EqualHash(pending.DeviceHash, deviceHash) {
 			return 0, ErrAuthDeviceMismatch
 		}
 		mutated = true
@@ -455,7 +454,7 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 		if handoff.InstallationID != installationID {
 			continue
 		}
-		if !secureHashEqual(handoff.DeviceHash, deviceHash) {
+		if !security.EqualHash(handoff.DeviceHash, deviceHash) {
 			return 0, ErrAuthDeviceMismatch
 		}
 		mutated = true
@@ -489,11 +488,11 @@ func (s *AuthStore) AccountRevocationTargets(userID string) (accountRevocationTa
 		if record.UserID != userID {
 			continue
 		}
-		access, err := s.open(id+":access", record.AccessToken)
+		access, err := security.Open(s.aead, id+":access", record.AccessToken)
 		if err != nil {
 			return accountRevocationTargets{}, err
 		}
-		refresh, err := s.open(id+":refresh", record.RefreshToken)
+		refresh, err := security.Open(s.aead, id+":refresh", record.RefreshToken)
 		if err != nil {
 			return accountRevocationTargets{}, err
 		}
@@ -627,48 +626,6 @@ func (s *AuthStore) credentialInUseLocked(credentialID string) bool {
 	return false
 }
 
-func (s *AuthStore) seal(aad, plaintext string) (encryptedValue, error) {
-	return sealAuthValue(s.aead, aad, plaintext)
-}
-
-func (s *AuthStore) open(aad string, value encryptedValue) (string, error) {
-	return openAuthValue(s.aead, aad, value)
-}
-
-func sealAuthValue(aead cipher.AEAD, aad, plaintext string) (encryptedValue, error) {
-	if aead == nil {
-		return encryptedValue{}, errors.New("auth encryption is not configured")
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return encryptedValue{}, fmt.Errorf("generate auth nonce: %w", err)
-	}
-	ciphertext := aead.Seal(nil, nonce, []byte(plaintext), []byte(aad))
-	return encryptedValue{
-		Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
-		Ciphertext: base64.RawURLEncoding.EncodeToString(ciphertext),
-	}, nil
-}
-
-func openAuthValue(aead cipher.AEAD, aad string, value encryptedValue) (string, error) {
-	if aead == nil {
-		return "", errors.New("auth encryption is not configured")
-	}
-	nonce, err := base64.RawURLEncoding.DecodeString(value.Nonce)
-	if err != nil {
-		return "", fmt.Errorf("decode auth nonce: %w", err)
-	}
-	ciphertext, err := base64.RawURLEncoding.DecodeString(value.Ciphertext)
-	if err != nil {
-		return "", fmt.Errorf("decode auth ciphertext: %w", err)
-	}
-	plaintext, err := aead.Open(nil, nonce, ciphertext, []byte(aad))
-	if err != nil {
-		return "", fmt.Errorf("decrypt auth value: %w", err)
-	}
-	return string(plaintext), nil
-}
-
 func (s *AuthStore) cleanupExpiredLocked(now time.Time) {
 	for key, pending := range s.state.Pending {
 		if now.After(pending.ExpiresAt) {
@@ -710,23 +667,4 @@ func (s *AuthStore) ensureMapsLocked() {
 func (s *AuthStore) persistLocked() error {
 	s.ensureMapsLocked()
 	return nil
-}
-func randomToken(prefix string, size int) (string, error) {
-	buffer := make([]byte, size)
-	if _, err := rand.Read(buffer); err != nil {
-		return "", fmt.Errorf("generate secure token: %w", err)
-	}
-	return prefix + base64.RawURLEncoding.EncodeToString(buffer), nil
-}
-
-func hashSecret(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-func secureHashEqual(left, right string) bool {
-	if len(left) != len(right) || left == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
 }

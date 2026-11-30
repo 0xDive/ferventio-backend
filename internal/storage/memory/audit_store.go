@@ -4,6 +4,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type AuditStore struct {
@@ -22,7 +24,7 @@ func (s *AuditStore) Append(record AuditRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if record.ID == "" {
-		value, err := randomToken("audit_", 12)
+		value, err := security.RandomToken("audit_", 12)
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 func testAuthKey() string {
@@ -39,9 +41,9 @@ func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
 	if err := store.PutHandoff("handoff", authHandoffRecord{
 		CredentialID:   credential.ID,
 		InstallationID: "installation-1",
-		DeviceHash:     hashSecret(strings.Repeat("s", 48)),
+		DeviceHash:     security.HashSecret(strings.Repeat("s", 48)),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret("state"),
+		StateHash:      security.HashSecret("state"),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
@@ -114,7 +116,7 @@ func TestAuthStorePendingAndHandoffAreOneTime(t *testing.T) {
 	now := time.Now().UTC()
 	pending := pendingAuthRecord{
 		InstallationID: "installation",
-		DeviceHash:     hashSecret(strings.Repeat("d", 48)),
+		DeviceHash:     security.HashSecret(strings.Repeat("d", 48)),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),

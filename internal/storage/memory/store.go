@@ -4,6 +4,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type Store struct {
@@ -29,7 +31,7 @@ func (s *Store) Upsert(registration Registration) error {
 		!registrationSecretMatches(existing, providedSecret) {
 		return ErrSecretMismatch
 	}
-	registration.DeviceSecretHash = hashSecret(providedSecret)
+	registration.DeviceSecretHash = security.HashSecret(providedSecret)
 	registration.DeviceSecret = ""
 	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
 	registration.NotificationChannelMutedUntilEpochMillis =
@@ -172,9 +174,9 @@ func registrationSecretMatches(registration Registration, provided string) bool 
 		return false
 	}
 	if registration.DeviceSecretHash != "" {
-		return secureHashEqual(registration.DeviceSecretHash, hashSecret(provided))
+		return security.EqualHash(registration.DeviceSecretHash, security.HashSecret(provided))
 	}
-	return secureEqual(registration.DeviceSecret, provided)
+	return security.EqualSecret(registration.DeviceSecret, provided)
 }
 
 func (s *Store) persistLocked() error {

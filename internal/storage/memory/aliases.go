@@ -1,14 +1,10 @@
 package memory
 
-import (
-	"github.com/0xDive/ferventio-backend/internal/config"
-	"github.com/0xDive/ferventio-backend/internal/domain"
-)
+import "github.com/0xDive/ferventio-backend/internal/domain"
 
 type Registration = domain.Registration
 type Notification = domain.Notification
 
-type encryptedValue = domain.EncryptedValue
 type authCredentialRecord = domain.AuthCredentialRecord
 type authCredential = domain.AuthCredential
 type authSessionRecord = domain.AuthSessionRecord
@@ -61,8 +57,3 @@ const (
 	maxSettingsSyncHistory     = domain.MaxSettingsSyncHistory
 )
 
-func decodeAuthKey(value string) ([]byte, error) { return config.DecodeAuthKey(value) }
-
-func secureEqual(left, right string) bool {
-	return len(left) == len(right) && left != "" && secureHashEqual(hashSecret(left), hashSecret(right))
-}
