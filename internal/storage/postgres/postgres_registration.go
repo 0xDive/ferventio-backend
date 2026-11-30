@@ -23,6 +23,8 @@ func (s *PostgresStorage) Upsert(registration domain.Registration) error {
 	if strings.TrimSpace(registration.InstallationID) == "" || registration.DeviceSecret == "" {
 		return domain.ErrDeviceSecretMismatch
 	}
+	registration.DeviceSecretHash = security.HashSecret(registration.DeviceSecret)
+	registration.DeviceSecret = ""
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -37,15 +39,16 @@ func (s *PostgresStorage) Upsert(registration domain.Registration) error {
 		registration.InstallationID,
 	).Scan(&existingHash)
 	switch {
-	case err == nil && !security.EqualHash(existingHash, security.HashSecret(registration.DeviceSecret)):
+	case err == nil && !security.EqualHash(existingHash, registration.DeviceSecretHash):
 		return domain.ErrDeviceSecretMismatch
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return fmtDatabase("load registration for upsert", err)
 	}
 
-	registration.DeviceSecretHash = security.HashSecret(registration.DeviceSecret)
-	registration.DeviceSecret = ""
-	_, err = tx.Exec(ctx, `
+	// SELECT FOR UPDATE cannot lock a row that does not exist yet. The
+	// conflict predicate below is the final binding check, including a
+	// concurrent first insert that was invisible to the preliminary lookup.
+	command, err := tx.Exec(ctx, `
         INSERT INTO push_registrations (
             installation_id, device_secret_hash, provider, firebase_installation_id,
             apns_device_token, endpoint, p256dh, auth, app_version, platform, user_id, user_login,
@@ -56,7 +59,6 @@ func (s *PostgresStorage) Upsert(registration domain.Registration) error {
             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20
         )
         ON CONFLICT (installation_id) DO UPDATE SET
-            device_secret_hash = EXCLUDED.device_secret_hash,
             provider = EXCLUDED.provider,
             firebase_installation_id = EXCLUDED.firebase_installation_id,
             apns_device_token = EXCLUDED.apns_device_token,
@@ -75,7 +77,8 @@ func (s *PostgresStorage) Upsert(registration domain.Registration) error {
                 EXCLUDED.notification_channel_muted_until_epoch_millis,
             highlight_phrases = EXCLUDED.highlight_phrases,
             selected_user_logins = EXCLUDED.selected_user_logins,
-            updated_at = EXCLUDED.updated_at`,
+            updated_at = EXCLUDED.updated_at
+        WHERE push_registrations.device_secret_hash = EXCLUDED.device_secret_hash`,
 		registration.InstallationID,
 		registration.DeviceSecretHash,
 		registration.Provider,
@@ -101,6 +104,9 @@ func (s *PostgresStorage) Upsert(registration domain.Registration) error {
 	)
 	if err != nil {
 		return fmtDatabase("upsert registration", err)
+	}
+	if command.RowsAffected() == 0 {
+		return domain.ErrDeviceSecretMismatch
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmtDatabase("commit registration upsert", err)
