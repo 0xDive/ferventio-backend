@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -54,7 +56,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credential := authCredential{
+	credential := domain.AuthCredential{
 		ID:              "credential-1",
 		ClientID:        "client-1",
 		UserID:          "user-1",
@@ -81,7 +83,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := newTestServer(Dependencies{
-		Config:   Config{AuthSessionTTL: time.Hour},
+		Config:   config.Config{AuthSessionTTL: time.Hour},
 		Auth:     authStore,
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Settings: syncStore,
@@ -112,7 +114,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("first PUT status=%d body=%s", response.Code, response.Body.String())
 	}
-	var snapshot1 SettingsSyncSnapshot
+	var snapshot1 domain.SettingsSyncSnapshot
 	if err := json.Unmarshal(response.Body.Bytes(), &snapshot1); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +132,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatalf("stale PUT status=%d body=%s", response.Code, response.Body.String())
 	}
 	var conflict struct {
-		Snapshot SettingsSyncSnapshot `json:"snapshot"`
+		Snapshot domain.SettingsSyncSnapshot `json:"snapshot"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &conflict); err != nil {
 		t.Fatal(err)
@@ -143,7 +145,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("second PUT status=%d body=%s", response.Code, response.Body.String())
 	}
-	var snapshot2 SettingsSyncSnapshot
+	var snapshot2 domain.SettingsSyncSnapshot
 	if err := json.Unmarshal(response.Body.Bytes(), &snapshot2); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +173,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("restore status=%d body=%s", response.Code, response.Body.String())
 	}
-	var restored SettingsSyncSnapshot
+	var restored domain.SettingsSyncSnapshot
 	if err := json.Unmarshal(response.Body.Bytes(), &restored); err != nil {
 		t.Fatal(err)
 	}

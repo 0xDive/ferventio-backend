@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
@@ -79,14 +80,14 @@ func (s *Server) startMobileAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	expiresAt := now.Add(s.cfg.AuthStateTTL)
-	if err := s.authStore.PutPending(state, pendingAuthRecord{
+	if err := s.authStore.PutPending(state, domain.PendingAuthRecord{
 		InstallationID: request.InstallationID,
 		DeviceHash:     security.HashSecret(request.DeviceSecret),
 		AppCallbackURI: request.AppCallbackURI,
 		CreatedAt:      now,
 		ExpiresAt:      expiresAt,
 	}); err != nil {
-		if errors.Is(err, ErrAuthCapacity) {
+		if errors.Is(err, domain.ErrAuthCapacity) {
 			writeError(w, http.StatusTooManyRequests, "too many pending OAuth sessions")
 			return
 		}
@@ -159,7 +160,7 @@ func (s *Server) twitchOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	if err := s.authStore.PutCredentialAndHandoff(credential, handoffCode, authHandoffRecord{
+	if err := s.authStore.PutCredentialAndHandoff(credential, handoffCode, domain.AuthHandoffRecord{
 		CredentialID:   credential.ID,
 		InstallationID: pending.InstallationID,
 		DeviceHash:     pending.DeviceHash,
@@ -217,7 +218,7 @@ func (s *Server) completeMobileAuth(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		_ = s.authStore.DeleteCredentialIfUnused(handoff.CredentialID)
-		if errors.Is(err, ErrAuthCapacity) {
+		if errors.Is(err, domain.ErrAuthCapacity) {
 			writeError(w, http.StatusTooManyRequests, "too many mobile sessions")
 			return
 		}
@@ -264,9 +265,9 @@ func (s *Server) deleteMobileSession(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.authStore.DeleteSession(token, installationID, deviceSecret)
 	switch {
-	case errors.Is(err, ErrAuthNotFound):
+	case errors.Is(err, domain.ErrAuthNotFound):
 		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, ErrAuthDeviceMismatch):
+	case errors.Is(err, domain.ErrAuthDeviceMismatch):
 		writeError(w, http.StatusForbidden, "device binding mismatch")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "failed to delete session")
@@ -289,23 +290,23 @@ func (s *Server) revokeMobileDevice(w http.ResponseWriter, r *http.Request) {
 	_, sessionErr := s.authStore.ResolveSession(token, installationID, deviceSecret, s.cfg.AuthSessionTTL)
 	if sessionErr != nil {
 		switch {
-		case errors.Is(sessionErr, ErrAuthDeviceMismatch):
+		case errors.Is(sessionErr, domain.ErrAuthDeviceMismatch):
 			writeError(w, http.StatusForbidden, "device binding mismatch")
 			return
-		case errors.Is(sessionErr, ErrAuthNotFound):
+		case errors.Is(sessionErr, domain.ErrAuthNotFound):
 			// A wrong/old bearer must not revoke a still-active installation merely because
 			// the caller also knows its public installation ID.
 			if bound, bindingErr := s.authStore.InstallationBinding(installationID, deviceSecret); bindingErr == nil && bound {
 				writeError(w, http.StatusUnauthorized, "authentication record not found")
 				return
-			} else if errors.Is(bindingErr, ErrAuthDeviceMismatch) {
+			} else if errors.Is(bindingErr, domain.ErrAuthDeviceMismatch) {
 				writeError(w, http.StatusForbidden, "device binding mismatch")
 				return
-			} else if bindingErr != nil && !errors.Is(bindingErr, ErrAuthNotFound) {
+			} else if bindingErr != nil && !errors.Is(bindingErr, domain.ErrAuthNotFound) {
 				writeError(w, http.StatusInternalServerError, "authentication storage failed")
 				return
 			}
-		case errors.Is(sessionErr, ErrAuthExpired):
+		case errors.Is(sessionErr, domain.ErrAuthExpired):
 			// The token was real but expired. Continue with the device-secret binding below
 			// so a stale installation can still remove its remaining push data.
 		default:
@@ -315,10 +316,10 @@ func (s *Server) revokeMobileDevice(w http.ResponseWriter, r *http.Request) {
 		if s.store != nil {
 			if _, err := s.store.Authenticate(installationID, deviceSecret); err != nil {
 				switch {
-				case errors.Is(err, ErrSecretMismatch):
+				case errors.Is(err, domain.ErrDeviceSecretMismatch):
 					writeError(w, http.StatusForbidden, "device secret mismatch")
 					return
-				case errors.Is(err, ErrNotFound):
+				case errors.Is(err, domain.ErrRegistrationNotFound):
 					// Idempotent retry after a successful revoke whose HTTP response was lost.
 					w.WriteHeader(http.StatusNoContent)
 					return
@@ -337,8 +338,8 @@ func (s *Server) revokeMobileDevice(w http.ResponseWriter, r *http.Request) {
 	// allowing the client to retry safely if a persistent store write fails.
 	if s.store != nil {
 		err := s.store.Delete(installationID, deviceSecret)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			if errors.Is(err, ErrSecretMismatch) {
+		if err != nil && !errors.Is(err, domain.ErrRegistrationNotFound) {
+			if errors.Is(err, domain.ErrDeviceSecretMismatch) {
 				writeError(w, http.StatusForbidden, "device secret mismatch")
 				return
 			}
@@ -354,7 +355,7 @@ func (s *Server) revokeMobileDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	removedSessions, err := s.authStore.RevokeInstallation(installationID, deviceSecret)
 	switch {
-	case errors.Is(err, ErrAuthDeviceMismatch):
+	case errors.Is(err, domain.ErrAuthDeviceMismatch):
 		writeError(w, http.StatusForbidden, "device binding mismatch")
 		return
 	case err != nil:
@@ -364,7 +365,7 @@ func (s *Server) revokeMobileDevice(w http.ResponseWriter, r *http.Request) {
 	if s.hub != nil {
 		s.hub.Close(installationID)
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "auth.device.revoke",
 		Status:         "ok",
 		InstallationID: installationID,
@@ -389,20 +390,20 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 	userID, _, sessionErr := s.authStore.SessionAccount(token, installationID, deviceSecret)
 	if sessionErr != nil {
 		switch {
-		case errors.Is(sessionErr, ErrAuthDeviceMismatch):
+		case errors.Is(sessionErr, domain.ErrAuthDeviceMismatch):
 			writeError(w, http.StatusForbidden, "device binding mismatch")
 			return
-		case errors.Is(sessionErr, ErrAuthNotFound):
+		case errors.Is(sessionErr, domain.ErrAuthNotFound):
 			// Reject a guessed or stale bearer while this installation still has an active
 			// auth artifact. A fully stale installation may recover its account identity
 			// from the authenticated push registration and complete the destructive revoke.
 			if bound, bindingErr := s.authStore.InstallationBinding(installationID, deviceSecret); bindingErr == nil && bound {
 				writeError(w, http.StatusUnauthorized, "authentication record not found")
 				return
-			} else if errors.Is(bindingErr, ErrAuthDeviceMismatch) {
+			} else if errors.Is(bindingErr, domain.ErrAuthDeviceMismatch) {
 				writeError(w, http.StatusForbidden, "device binding mismatch")
 				return
-			} else if bindingErr != nil && !errors.Is(bindingErr, ErrAuthNotFound) {
+			} else if bindingErr != nil && !errors.Is(bindingErr, domain.ErrAuthNotFound) {
 				writeError(w, http.StatusInternalServerError, "authentication storage failed")
 				return
 			}
@@ -412,10 +413,10 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 			}
 			registration, registrationErr := s.store.Authenticate(installationID, deviceSecret)
 			switch {
-			case errors.Is(registrationErr, ErrSecretMismatch):
+			case errors.Is(registrationErr, domain.ErrDeviceSecretMismatch):
 				writeError(w, http.StatusForbidden, "device secret mismatch")
 				return
-			case errors.Is(registrationErr, ErrNotFound):
+			case errors.Is(registrationErr, domain.ErrRegistrationNotFound):
 				// Idempotent retry after account-wide revocation and a lost 204 response.
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -435,7 +436,7 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 	}
 
 	targets, err := s.authStore.AccountRevocationTargets(userID)
-	if err != nil && !errors.Is(err, ErrAuthNotFound) {
+	if err != nil && !errors.Is(err, domain.ErrAuthNotFound) {
 		writeError(w, http.StatusInternalServerError, "failed to enumerate account sessions")
 		return
 	}
@@ -499,7 +500,7 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 			s.hub.Close(targetInstallationID)
 		}
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "auth.sessions.revoke_all",
 		Status:         "ok",
 		InstallationID: installationID,
@@ -516,23 +517,23 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 	s.requestEventSubReconcile()
 }
 
-func (s *Server) authorizeMobileSession(w http.ResponseWriter, r *http.Request) (authSessionRecord, bool) {
+func (s *Server) authorizeMobileSession(w http.ResponseWriter, r *http.Request) (domain.AuthSessionRecord, bool) {
 	token := bearerToken(r)
 	installationID := strings.TrimSpace(r.Header.Get("X-Installation-ID"))
 	deviceSecret := strings.TrimSpace(r.Header.Get("X-Device-Secret"))
 	if token == "" || installationID == "" || deviceSecret == "" {
 		writeError(w, http.StatusUnauthorized, "missing backend session credentials")
-		return authSessionRecord{}, false
+		return domain.AuthSessionRecord{}, false
 	}
 	session, err := s.authStore.ResolveSession(token, installationID, deviceSecret, s.cfg.AuthSessionTTL)
 	if err != nil {
 		s.writeAuthRecordError(w, err)
-		return authSessionRecord{}, false
+		return domain.AuthSessionRecord{}, false
 	}
 	return session, true
 }
 
-func (s *Server) mobileLease(credential authCredential, sessionExpiresAt time.Time) mobileTokenLease {
+func (s *Server) mobileLease(credential domain.AuthCredential, sessionExpiresAt time.Time) mobileTokenLease {
 	now := time.Now().UTC()
 	leaseExpiresAt := now.Add(s.cfg.AuthLeaseTTL)
 	if credential.AccessExpiresAt.Before(leaseExpiresAt) {
@@ -568,15 +569,15 @@ func (s *Server) requireAuthBroker(w http.ResponseWriter) bool {
 
 func (s *Server) writeAuthRecordError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrAuthExpired):
+	case errors.Is(err, domain.ErrAuthExpired):
 		writeError(w, http.StatusUnauthorized, "authentication record expired")
-	case errors.Is(err, ErrAuthDeviceMismatch):
+	case errors.Is(err, domain.ErrAuthDeviceMismatch):
 		writeError(w, http.StatusForbidden, "device binding mismatch")
-	case errors.Is(err, ErrAuthStateMismatch):
+	case errors.Is(err, domain.ErrAuthStateMismatch):
 		writeError(w, http.StatusForbidden, "OAuth state mismatch")
-	case errors.Is(err, ErrAuthCapacity):
+	case errors.Is(err, domain.ErrAuthCapacity):
 		writeError(w, http.StatusTooManyRequests, "authentication capacity exceeded")
-	case errors.Is(err, ErrAuthNotFound):
+	case errors.Is(err, domain.ErrAuthNotFound):
 		writeError(w, http.StatusUnauthorized, "authentication record not found")
 	default:
 		s.log.Error("authentication store error", "error", err)
@@ -585,7 +586,7 @@ func (s *Server) writeAuthRecordError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) writeOAuthLeaseError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errOAuthRevoked) || errors.Is(err, ErrAuthNotFound) {
+	if errors.Is(err, errOAuthRevoked) || errors.Is(err, domain.ErrAuthNotFound) {
 		writeError(w, http.StatusUnauthorized, "Twitch authorization is no longer valid")
 		return
 	}

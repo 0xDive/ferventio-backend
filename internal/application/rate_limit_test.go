@@ -71,7 +71,7 @@ func TestRequestClientIPWalksTrustedProxyChainRightToLeft(t *testing.T) {
 }
 
 func TestAuthIPRateLimitReturns429AndAudit(t *testing.T) {
-	cfg := Config{
+	cfg := config.Config{
 		RateLimitGeneralPerMinute:      100,
 		RateLimitGeneralBurst:          10,
 		RateLimitAuthPerMinute:         60,
@@ -113,7 +113,7 @@ func TestAuthIPRateLimitReturns429AndAudit(t *testing.T) {
 }
 
 func TestEventSubWebhookIsExemptFromGenericIPLimit(t *testing.T) {
-	cfg := Config{
+	cfg := config.Config{
 		RateLimitGeneralPerMinute:      60,
 		RateLimitGeneralBurst:          1,
 		RateLimitAuthPerMinute:         60,
@@ -146,7 +146,7 @@ func TestInstallationRateKeyRequiresBothDeviceValues(t *testing.T) {
 }
 
 func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
-	cfg := Config{
+	cfg := config.Config{
 		EventSubSecret:                 "eventsub-secret-value",
 		RequestBodyMaxBytes:            64 << 10,
 		RateLimitGeneralPerMinute:      100,

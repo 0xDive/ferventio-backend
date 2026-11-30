@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"golang.org/x/net/websocket"
 )
 
@@ -29,7 +30,7 @@ const (
 var errUserChatUnauthorized = errors.New("Twitch user chat authorization rejected")
 
 type userChatCredentialProvider interface {
-	CredentialForUser(userID string) (authCredential, error)
+	CredentialForUser(userID string) (domain.AuthCredential, error)
 }
 
 type userChatEventSubManager struct {
@@ -131,7 +132,7 @@ func (m *userChatEventSubManager) enabled() bool {
 		strings.TrimSpace(m.server.cfg.TwitchHelixBaseURL) != ""
 }
 
-func (m *userChatEventSubManager) reconcile(ctx context.Context, registrations []Registration) (started, stopped int) {
+func (m *userChatEventSubManager) reconcile(ctx context.Context, registrations []domain.Registration) (started, stopped int) {
 	if !m.enabled() {
 		return 0, m.stopAll()
 	}
@@ -182,7 +183,7 @@ func (m *userChatEventSubManager) stopAll() int {
 	return stopped
 }
 
-func assignUserChatChannels(registrations []Registration, _ bool) map[string][]string {
+func assignUserChatChannels(registrations []domain.Registration, _ bool) map[string][]string {
 	watchers := map[string]map[string]struct{}{}
 
 	for _, registration := range registrations {
@@ -308,7 +309,7 @@ func (m *userChatEventSubManager) runSession(
 func (m *userChatEventSubManager) serveConnection(
 	ctx context.Context,
 	endpoint string,
-	credential authCredential,
+	credential domain.AuthCredential,
 	userID string,
 	channels []string,
 	resubscribe bool,
@@ -511,7 +512,7 @@ func (m *userChatEventSubManager) createChatSubscription(
 }
 
 func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
-	envelope := eventSubEnvelope{}
+	envelope := domain.EventSubEnvelope{}
 	envelope.Subscription.ID = message.Payload.Subscription.ID
 	envelope.Subscription.Type = firstNonBlank(message.Payload.Subscription.Type, message.Metadata.SubscriptionType)
 	envelope.Subscription.Version = firstNonBlank(message.Payload.Subscription.Version, message.Metadata.SubscriptionVersion)
@@ -535,7 +536,7 @@ func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
 		return fmt.Errorf("persist user chat EventSub event: %w", err)
 	}
 	if created {
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:    "eventsub.websocket.enqueue",
 			Status:    "persisted",
 			EventID:   messageID,
@@ -543,7 +544,7 @@ func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
 			Detail:    envelope.Subscription.Type,
 		})
 	}
-	if record.MessageID != "" && record.Status == eventSubInboxStatusPending {
+	if record.MessageID != "" && record.Status == domain.EventSubInboxStatusPending {
 		_ = s.scheduleEventSub(record)
 	}
 	return nil

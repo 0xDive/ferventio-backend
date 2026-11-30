@@ -15,15 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
-func revocationTestConfig(twitchIDBaseURL string) Config {
+func revocationTestConfig(twitchIDBaseURL string) config.Config {
 	if twitchIDBaseURL == "" {
 		twitchIDBaseURL = "http://127.0.0.1"
 	}
-	return Config{
+	return config.Config{
 		AuthEncryptionKey:  testAuthKey(),
 		AuthSessionTTL:     24 * time.Hour,
 		AuthLeaseTTL:       time.Minute,
@@ -81,7 +83,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	installA1, secretA1 := "installation-a1", strings.Repeat("a", 48)
 	installA2, secretA2 := "installation-a2", strings.Repeat("c", 48)
 	installB, secretB := "installation-b", strings.Repeat("b", 48)
-	credentialA1 := authCredential{ID: "credential-a1", ClientID: cfg.TwitchClientID, UserID: "user-a", Login: "alpha", AccessToken: "access-a1", RefreshToken: "refresh-a1", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
+	credentialA1 := domain.AuthCredential{ID: "credential-a1", ClientID: cfg.TwitchClientID, UserID: "user-a", Login: "alpha", AccessToken: "access-a1", RefreshToken: "refresh-a1", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
 	if err := authStore.PutCredential(credentialA1); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +91,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialA2 := authCredential{ID: "credential-a2", ClientID: cfg.TwitchClientID, UserID: "user-a", Login: "alpha", AccessToken: "access-a2", RefreshToken: "refresh-a2", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
+	credentialA2 := domain.AuthCredential{ID: "credential-a2", ClientID: cfg.TwitchClientID, UserID: "user-a", Login: "alpha", AccessToken: "access-a2", RefreshToken: "refresh-a2", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
 	if err := authStore.PutCredential(credentialA2); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +99,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialB := authCredential{ID: "credential-b", ClientID: cfg.TwitchClientID, UserID: "user-b", Login: "beta", AccessToken: "access-b", RefreshToken: "refresh-b", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
+	credentialB := domain.AuthCredential{ID: "credential-b", ClientID: cfg.TwitchClientID, UserID: "user-b", Login: "beta", AccessToken: "access-b", RefreshToken: "refresh-b", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
 	if err := authStore.PutCredential(credentialB); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +107,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := authStore.PutPending("pending-a", pendingAuthRecord{
+	if err := authStore.PutPending("pending-a", domain.PendingAuthRecord{
 		InstallationID: installA2,
 		DeviceHash:     security.HashSecret(secretA2),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
@@ -114,7 +116,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, registration := range []Registration{
+	for _, registration := range []domain.Registration{
 		{InstallationID: installA1, DeviceSecret: secretA1, Provider: "socket", UserID: "user-a", UserLogin: "alpha"},
 		{InstallationID: installA2, DeviceSecret: secretA2, Provider: "socket", UserID: "user-a", UserLogin: "alpha"},
 		{InstallationID: installB, DeviceSecret: secretB, Provider: "socket", UserID: "user-b", UserLogin: "beta"},
@@ -123,7 +125,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, delivery := range []DeliveryRecord{
+	for _, delivery := range []domain.DeliveryRecord{
 		{ID: "delivery-a1", EventID: "event-a1", InstallationID: installA1},
 		{ID: "delivery-a2", EventID: "event-a2", InstallationID: installA2},
 		{ID: "delivery-b", EventID: "event-b", InstallationID: installB},
@@ -160,7 +162,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	for _, item := range []struct {
 		token, installationID, secret string
 	}{{tokenA1, installA1, secretA1}, {tokenA2, installA2, secretA2}} {
-		if _, err := authStore.ResolveSession(item.token, item.installationID, item.secret, 0); !errors.Is(err, ErrAuthNotFound) {
+		if _, err := authStore.ResolveSession(item.token, item.installationID, item.secret, 0); !errors.Is(err, domain.ErrAuthNotFound) {
 			t.Fatalf("account session must be revoked: %v", err)
 		}
 	}
@@ -168,19 +170,19 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 		t.Fatalf("other account session must remain: %v", err)
 	}
 	for _, credentialID := range []string{"credential-a1", "credential-a2"} {
-		if _, err := authStore.GetCredential(credentialID); !errors.Is(err, ErrAuthNotFound) {
+		if _, err := authStore.GetCredential(credentialID); !errors.Is(err, domain.ErrAuthNotFound) {
 			t.Fatalf("credential %s must be removed: %v", credentialID, err)
 		}
 	}
 	if _, err := authStore.GetCredential("credential-b"); err != nil {
 		t.Fatalf("other account credential must remain: %v", err)
 	}
-	if _, err := authStore.GetPending("pending-a"); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := authStore.GetPending("pending-a"); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("pending OAuth record must be removed: %v", err)
 	}
 	deliveryCheckAt := time.Now().UTC().Add(time.Second)
 	for _, installationID := range []string{installA1, installA2} {
-		if _, err := registrationStore.Get(installationID); !errors.Is(err, ErrNotFound) {
+		if _, err := registrationStore.Get(installationID); !errors.Is(err, domain.ErrRegistrationNotFound) {
 			t.Fatalf("registration %s must be removed: %v", installationID, err)
 		}
 		if pending := deliveryStore.PendingForInstallation(installationID, 10, deliveryCheckAt); len(pending) != 0 {
@@ -219,7 +221,7 @@ func TestRevokeAllMobileSessionsRejectsWrongBearerWithoutMutation(t *testing.T) 
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	credential := authCredential{ID: "credential", ClientID: cfg.TwitchClientID, UserID: "user", Login: "user", AccessToken: "access", RefreshToken: "refresh", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
+	credential := domain.AuthCredential{ID: "credential", ClientID: cfg.TwitchClientID, UserID: "user", Login: "user", AccessToken: "access", RefreshToken: "refresh", AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now}
 	if err := authStore.PutCredential(credential); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +263,7 @@ func TestRevokeAccessTokenUsesFormEncodedBody(t *testing.T) {
 	}))
 	defer twitch.Close()
 	client := newTwitchOAuthClient(revocationTestConfig(twitch.URL), &memory.AuthStore{})
-	if err := client.revokeAccessToken(context.Background(), authCredential{ID: "credential", AccessToken: "token+/="}); err != nil {
+	if err := client.revokeAccessToken(context.Background(), domain.AuthCredential{ID: "credential", AccessToken: "token+/="}); err != nil {
 		t.Fatal(err)
 	}
 	if form.Get("client_id") != "server-client" || form.Get("token") != "token+/=" {

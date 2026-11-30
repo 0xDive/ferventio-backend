@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
@@ -44,15 +46,15 @@ type moderatedChannelCacheEntry struct {
 }
 
 type twitchOAuthClient struct {
-	cfg            Config
-	store          AuthRepository
+	cfg            config.Config
+	store          domain.AuthRepository
 	http           *http.Client
 	locks          [64]sync.Mutex
 	moderatedMu    sync.Mutex
 	moderatedCache map[string]moderatedChannelCacheEntry
 }
 
-func newTwitchOAuthClient(cfg Config, store AuthRepository) *twitchOAuthClient {
+func newTwitchOAuthClient(cfg config.Config, store domain.AuthRepository) *twitchOAuthClient {
 	if store == nil || !cfg.AuthEnabled() {
 		return nil
 	}
@@ -76,7 +78,7 @@ func (c *twitchOAuthClient) authorizationURL(state string) string {
 	return strings.TrimSuffix(c.cfg.TwitchIDBaseURL, "/") + "/oauth2/authorize?" + values.Encode()
 }
 
-func (c *twitchOAuthClient) exchangeCode(ctx context.Context, code string) (authCredential, error) {
+func (c *twitchOAuthClient) exchangeCode(ctx context.Context, code string) (domain.AuthCredential, error) {
 	values := url.Values{}
 	values.Set("client_id", c.cfg.TwitchClientID)
 	values.Set("client_secret", c.cfg.TwitchClientSecret)
@@ -85,24 +87,24 @@ func (c *twitchOAuthClient) exchangeCode(ctx context.Context, code string) (auth
 	values.Set("redirect_uri", c.cfg.TwitchRedirectURL)
 	token, err := c.requestToken(ctx, values)
 	if err != nil {
-		return authCredential{}, err
+		return domain.AuthCredential{}, err
 	}
 	validation, err := c.validate(ctx, token.AccessToken)
 	if err != nil {
-		return authCredential{}, err
+		return domain.AuthCredential{}, err
 	}
 	if validation.ClientID != c.cfg.TwitchClientID {
-		return authCredential{}, errors.New("Twitch returned a token for another client ID")
+		return domain.AuthCredential{}, errors.New("Twitch returned a token for another client ID")
 	}
 	if err := ensureScopes(validation.Scopes, c.cfg.AuthScopes); err != nil {
-		return authCredential{}, err
+		return domain.AuthCredential{}, err
 	}
 	id, err := security.RandomToken("fc1_", 24)
 	if err != nil {
-		return authCredential{}, err
+		return domain.AuthCredential{}, err
 	}
 	now := time.Now().UTC()
-	return authCredential{
+	return domain.AuthCredential{
 		ID:              id,
 		ClientID:        validation.ClientID,
 		UserID:          validation.UserID,
@@ -116,14 +118,14 @@ func (c *twitchOAuthClient) exchangeCode(ctx context.Context, code string) (auth
 	}, nil
 }
 
-func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forceRefresh bool) (authCredential, error) {
+func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forceRefresh bool) (domain.AuthCredential, error) {
 	lock := c.lockForCredential(credentialID)
 	lock.Lock()
 	defer lock.Unlock()
 
 	credential, err := c.store.GetCredential(credentialID)
 	if err != nil {
-		return authCredential{}, err
+		return domain.AuthCredential{}, err
 	}
 	now := time.Now().UTC()
 	refreshAhead := c.cfg.AuthAccessRefreshAhead
@@ -137,14 +139,14 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 			if errors.Is(validateErr, errOAuthRevoked) {
 				refreshNeeded = true
 			} else {
-				return authCredential{}, validateErr
+				return domain.AuthCredential{}, validateErr
 			}
 		} else {
 			if validation.ClientID != c.cfg.TwitchClientID || validation.UserID != credential.UserID {
-				return authCredential{}, errOAuthRevoked
+				return domain.AuthCredential{}, errOAuthRevoked
 			}
 			if err := ensureScopes(validation.Scopes, c.cfg.AuthScopes); err != nil {
-				return authCredential{}, errOAuthRevoked
+				return domain.AuthCredential{}, errOAuthRevoked
 			}
 			credential.Login = validation.Login
 			credential.Scopes = normalizedScopes(validation.Scopes)
@@ -152,24 +154,24 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 			credential.LastValidatedAt = now
 			credential.UpdatedAt = now
 			if err := c.store.PutCredential(credential); err != nil {
-				return authCredential{}, err
+				return domain.AuthCredential{}, err
 			}
 		}
 	}
 	if refreshNeeded {
 		refreshed, refreshErr := c.refresh(ctx, credential.RefreshToken)
 		if refreshErr != nil {
-			return authCredential{}, refreshErr
+			return domain.AuthCredential{}, refreshErr
 		}
 		validation, validateErr := c.validate(ctx, refreshed.AccessToken)
 		if validateErr != nil {
-			return authCredential{}, validateErr
+			return domain.AuthCredential{}, validateErr
 		}
 		if validation.ClientID != c.cfg.TwitchClientID || validation.UserID != credential.UserID {
-			return authCredential{}, errOAuthRevoked
+			return domain.AuthCredential{}, errOAuthRevoked
 		}
 		if err := ensureScopes(validation.Scopes, c.cfg.AuthScopes); err != nil {
-			return authCredential{}, errOAuthRevoked
+			return domain.AuthCredential{}, errOAuthRevoked
 		}
 		credential.AccessToken = refreshed.AccessToken
 		credential.RefreshToken = refreshed.RefreshToken
@@ -179,7 +181,7 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 		credential.LastValidatedAt = now
 		credential.UpdatedAt = now
 		if err := c.store.PutCredential(credential); err != nil {
-			return authCredential{}, err
+			return domain.AuthCredential{}, err
 		}
 	}
 	return credential, nil
@@ -235,7 +237,7 @@ func (c *twitchOAuthClient) requestToken(ctx context.Context, values url.Values)
 // revokeAccessToken asks Twitch to invalidate the current access token for a stored
 // authorization. A 400 response means the token is already invalid and is treated as
 // idempotent success. Local Ferventio revocation still removes the refresh token afterward.
-func (c *twitchOAuthClient) revokeAccessToken(ctx context.Context, credential authCredential) error {
+func (c *twitchOAuthClient) revokeAccessToken(ctx context.Context, credential domain.AuthCredential) error {
 	lock := c.lockForCredential(credential.ID)
 	lock.Lock()
 	defer lock.Unlock()

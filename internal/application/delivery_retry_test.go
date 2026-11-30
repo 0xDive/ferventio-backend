@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -16,7 +18,7 @@ type retryTestSender struct {
 	calls    int
 }
 
-func (s *retryTestSender) Send(context.Context, Registration, Notification) error {
+func (s *retryTestSender) Send(context.Context, domain.Registration, domain.Notification) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -32,7 +34,7 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration := Registration{InstallationID: "device-1", DeviceSecret: "secret", Provider: "fcm", Platform: "android"}
+	registration := domain.Registration{InstallationID: "device-1", DeviceSecret: "secret", Provider: "fcm", Platform: "android"}
 	if err := store.Upsert(registration); err != nil {
 		t.Fatal(err)
 	}
@@ -43,20 +45,20 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	deliveries := memory.NewDeliveryStore()
 	sender := &retryTestSender{failures: 1}
 	server := newTestServer(Dependencies{
-		Config:        Config{},
+		Config:        config.Config{},
 		Registrations: store,
 		Sender:        sender,
 		Logger:        newDiscardLogger(),
 		Deliveries:    deliveries,
 		Audit:         memory.NewAuditStore(),
 	})
-	if err := server.deliverToRegistration(context.Background(), stored, Notification{
+	if err := server.deliverToRegistration(context.Background(), stored, domain.Notification{
 		EventID: "event-1", Type: "mention", Title: "title", Body: "body",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	records := deliveries.List(10)
-	if len(records) != 1 || records[0].Status != deliveryStatusPending || records[0].AttemptCount != 1 {
+	if len(records) != 1 || records[0].Status != domain.DeliveryStatusPending || records[0].AttemptCount != 1 {
 		t.Fatalf("after failure = %#v", records)
 	}
 
@@ -64,7 +66,7 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	server.flushPending("device-1")
 
 	records = deliveries.List(10)
-	if len(records) != 1 || records[0].Status != deliveryStatusAcked {
+	if len(records) != 1 || records[0].Status != domain.DeliveryStatusAcked {
 		t.Fatalf("after retry = %#v", records)
 	}
 	if sender.calls != 2 {
@@ -77,7 +79,7 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration := Registration{
+	registration := domain.Registration{
 		InstallationID: "device-failure-isolation",
 		DeviceSecret:   "secret",
 		Provider:       "fcm",
@@ -89,17 +91,17 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 	deliveries := memory.NewDeliveryStore()
 	now := time.Now().UTC()
 	for index, eventID := range []string{"event-1", "event-2"} {
-		if _, _, err := deliveries.Enqueue(DeliveryRecord{
+		if _, _, err := deliveries.Enqueue(domain.DeliveryRecord{
 			ID:             "delivery-" + eventID,
 			EventID:        eventID,
 			InstallationID: registration.InstallationID,
-			Notification: Notification{
+			Notification: domain.Notification{
 				EventID: eventID,
 				Type:    "mention",
 				Title:   "title",
 				Body:    "body",
 			},
-			Status:      deliveryStatusPending,
+			Status:      domain.DeliveryStatusPending,
 			AvailableAt: now,
 			ExpiresAt:   now.Add(time.Hour),
 			CreatedAt:   now.Add(time.Duration(index) * time.Millisecond),
@@ -109,7 +111,7 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 	}
 	sender := &retryTestSender{failures: 2}
 	server := newTestServer(Dependencies{
-		Config:        Config{},
+		Config:        config.Config{},
 		Registrations: store,
 		Sender:        sender,
 		Logger:        newDiscardLogger(),

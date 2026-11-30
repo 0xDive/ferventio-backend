@@ -14,13 +14,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 const eventSubReplayWindow = 10 * time.Minute
 
 type queuedEventSub struct {
 	MessageID string
-	Envelope  eventSubEnvelope
+	Envelope  domain.EventSubEnvelope
 }
 
 func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +56,7 @@ func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var envelope eventSubEnvelope
+	var envelope domain.EventSubEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid EventSub JSON")
 		return
@@ -66,7 +68,7 @@ func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "missing EventSub challenge")
 			return
 		}
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:  "eventsub.challenge",
 			Status:  "ok",
 			EventID: messageID,
@@ -86,12 +88,12 @@ func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
 		record, created, err := s.deliveries.EnqueueEventSub(messageID, envelope, now)
 		if err != nil {
 			s.log.Error("EventSub inbox persistence failed", "event_id", messageID, "error", err)
-			s.auditRecord(AuditRecord{Action: "eventsub.enqueue", Status: "persist_failed", EventID: messageID, Detail: err.Error()})
+			s.auditRecord(domain.AuditRecord{Action: "eventsub.enqueue", Status: "persist_failed", EventID: messageID, Detail: err.Error()})
 			writeError(w, http.StatusServiceUnavailable, "EventSub inbox is unavailable")
 			return
 		}
 		if created {
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:    "eventsub.enqueue",
 				Status:    "persisted",
 				EventID:   messageID,
@@ -99,8 +101,8 @@ func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
 				Detail:    envelope.Subscription.Type,
 			})
 		}
-		if record.MessageID != "" && record.Status == eventSubInboxStatusPending && !s.scheduleEventSub(record) {
-			s.auditRecord(AuditRecord{
+		if record.MessageID != "" && record.Status == domain.EventSubInboxStatusPending && !s.scheduleEventSub(record) {
+			s.auditRecord(domain.AuditRecord{
 				Action:  "eventsub.enqueue",
 				Status:  "persisted_waiting",
 				EventID: messageID,
@@ -118,7 +120,7 @@ func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
 			"type", envelope.Subscription.Type,
 			"status", envelope.Subscription.Status,
 		)
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:  "eventsub.revocation",
 			Status:  envelope.Subscription.Status,
 			EventID: messageID,
@@ -197,8 +199,8 @@ func (s *Server) runEventSubInboxDrainer(ctx context.Context) {
 	}
 }
 
-func (s *Server) scheduleEventSub(record EventSubInboxRecord) bool {
-	if record.MessageID == "" || record.Status != eventSubInboxStatusPending || !s.reserveEventSub(record.MessageID) {
+func (s *Server) scheduleEventSub(record domain.EventSubInboxRecord) bool {
+	if record.MessageID == "" || record.Status != domain.EventSubInboxStatusPending || !s.reserveEventSub(record.MessageID) {
 		return false
 	}
 	queued := queuedEventSub{MessageID: record.MessageID, Envelope: record.Envelope}
@@ -223,7 +225,7 @@ func (s *Server) handleQueuedEventSub(queued queuedEventSub) {
 			if err := s.deliveries.MarkEventSubFailed(queued.MessageID, processErr, time.Now().UTC()); err != nil {
 				s.log.Error("EventSub retry state was not saved", "event_id", queued.MessageID, "error", err)
 			}
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:  "eventsub.process",
 				Status:  "failed",
 				EventID: queued.MessageID,
@@ -233,13 +235,13 @@ func (s *Server) handleQueuedEventSub(queued queuedEventSub) {
 		}
 		if err := s.deliveries.CompleteEventSub(queued.MessageID, time.Now().UTC()); err != nil {
 			s.log.Error("EventSub completion was not saved", "event_id", queued.MessageID, "error", err)
-			s.auditRecord(AuditRecord{Action: "eventsub.process", Status: "completion_failed", EventID: queued.MessageID, Detail: err.Error()})
+			s.auditRecord(domain.AuditRecord{Action: "eventsub.process", Status: "completion_failed", EventID: queued.MessageID, Detail: err.Error()})
 		}
 	}()
 	processErr = s.processEventSubNotification(queued.MessageID, queued.Envelope)
 }
 
-func (s *Server) processEventSubNotification(messageID string, envelope eventSubEnvelope) error {
+func (s *Server) processEventSubNotification(messageID string, envelope domain.EventSubEnvelope) error {
 	var (
 		channelID        string
 		channelTitle     string
@@ -268,7 +270,7 @@ func (s *Server) processEventSubNotification(messageID string, envelope eventSub
 			if err := s.deliveries.SaveChannelState(channelID, channelTitle, channelCategory, time.Now().UTC()); err != nil {
 				return fmt.Errorf("initialize channel notification state: %w", err)
 			}
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:    "eventsub.process",
 				Status:    "state_initialized",
 				EventID:   messageID,
@@ -278,7 +280,7 @@ func (s *Server) processEventSubNotification(messageID string, envelope eventSub
 			return nil
 		}
 		if !titleChanged && !gameChanged {
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:    "eventsub.process",
 				Status:    "unchanged",
 				EventID:   messageID,
@@ -316,7 +318,7 @@ func (s *Server) processEventSubNotification(messageID string, envelope eventSub
 		}
 	}
 	if len(deliveryErrors) > 0 {
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:  "eventsub.process",
 			Status:  "retry_pending",
 			EventID: messageID,
@@ -329,7 +331,7 @@ func (s *Server) processEventSubNotification(messageID string, envelope eventSub
 			return fmt.Errorf("save channel notification state: %w", err)
 		}
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:  "eventsub.process",
 		Status:  "processed",
 		EventID: messageID,
@@ -347,14 +349,14 @@ func eventNotificationForRegistration(
 	eventID string,
 	subscriptionType string,
 	event map[string]any,
-	registration Registration,
-) (Notification, bool) {
+	registration domain.Registration,
+) (domain.Notification, bool) {
 	channelID := firstNonBlank(
 		stringValue(event, "broadcaster_user_id"),
 		stringValue(event, "to_broadcaster_user_id"),
 	)
 	if channelID != "" && !containsString(registration.ChannelIDs, channelID) {
-		return Notification{}, false
+		return domain.Notification{}, false
 	}
 	channelLogin := firstNonBlank(
 		stringValue(event, "broadcaster_user_login"),
@@ -365,7 +367,7 @@ func eventNotificationForRegistration(
 		stringValue(event, "to_broadcaster_user_name"),
 		channelLogin,
 	)
-	base := Notification{
+	base := domain.Notification{
 		EventID:              eventID,
 		ChannelID:            channelID,
 		ChannelLogin:         channelLogin,
@@ -377,7 +379,7 @@ func eventNotificationForRegistration(
 		return chatMessageNotification(base, event, registration)
 	case "automod.message.hold":
 		if !ruleEnabledForChannel(registration, "automod_hold", channelID) {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		base.Type = "automod_hold"
 		base.Title = "AutoMod: " + firstNonBlank(stringValue(event, "user_name"), stringValue(event, "user_login"))
@@ -391,7 +393,7 @@ func eventNotificationForRegistration(
 			typeName = "timeout"
 		}
 		if !ruleEnabledForChannel(registration, typeName, channelID) {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		base.Type = typeName
 		base.Title = map[bool]string{true: "Блокировка", false: "Timeout"}[typeName == "ban"] + " в #" + channelName
@@ -400,7 +402,7 @@ func eventNotificationForRegistration(
 		return base, true
 	case "channel.moderate":
 		if !ruleEnabledForChannel(registration, "moderation_action", channelID) {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		base.Type = "moderation_action"
 		base.Title = "Действие модерации в #" + channelName
@@ -409,7 +411,7 @@ func eventNotificationForRegistration(
 		return base, true
 	case "stream.online":
 		if !ruleEnabledForChannel(registration, "stream_online", channelID) {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		base.Type = "stream_online"
 		base.Title = channelName + " начал трансляцию"
@@ -421,7 +423,7 @@ func eventNotificationForRegistration(
 		canTitle := titleChanged && ruleEnabledForChannel(registration, "title_change", channelID)
 		canGame := gameChanged && ruleEnabledForChannel(registration, "game_change", channelID)
 		if !canTitle && !canGame {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		title := stringValue(event, "title")
 		category := stringValue(event, "category_name")
@@ -442,7 +444,7 @@ func eventNotificationForRegistration(
 		return base, base.Body != ""
 	case "channel.raid":
 		if !ruleEnabledForChannel(registration, "raid", channelID) {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		base.Type = "raid"
 		base.Title = "Raid на " + channelName
@@ -454,7 +456,7 @@ func eventNotificationForRegistration(
 		return base, true
 	case "channel.channel_points_custom_reward_redemption.add":
 		if !ruleEnabledForChannel(registration, "reward", channelID) {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		base.Type = "reward"
 		base.Title = "Награда в #" + channelName
@@ -466,7 +468,7 @@ func eventNotificationForRegistration(
 		return base, true
 	case "channel.subscribe", "channel.subscription.message", "channel.subscription.gift", "channel.chat.notification":
 		if !ruleEnabledForChannel(registration, "subscription", channelID) {
-			return Notification{}, false
+			return domain.Notification{}, false
 		}
 		base.Type = "subscription"
 		base.Title = "Подписка в #" + channelName
@@ -478,14 +480,14 @@ func eventNotificationForRegistration(
 		)
 		return base, true
 	default:
-		return Notification{}, false
+		return domain.Notification{}, false
 	}
 }
 
-func chatMessageNotification(base Notification, event map[string]any, registration Registration) (Notification, bool) {
+func chatMessageNotification(base domain.Notification, event map[string]any, registration domain.Registration) (domain.Notification, bool) {
 	text := nestedString(event, "message", "text")
 	if text == "" {
-		return Notification{}, false
+		return domain.Notification{}, false
 	}
 	authorID := stringValue(event, "chatter_user_id")
 	authorLogin := stringValue(event, "chatter_user_login")
@@ -494,7 +496,7 @@ func chatMessageNotification(base Notification, event map[string]any, registrati
 	base.ActorLogin = authorLogin
 	base.ActorDisplayName = authorName
 	if registration.UserID != "" && authorID == registration.UserID {
-		return Notification{}, false
+		return domain.Notification{}, false
 	}
 	base.MessageID = stringValue(event, "message_id")
 	base.Body = text
@@ -527,15 +529,15 @@ func chatMessageNotification(base Notification, event map[string]any, registrati
 		base.Destination = "mentions"
 		return base, true
 	default:
-		return Notification{}, false
+		return domain.Notification{}, false
 	}
 }
 
-func ruleEnabled(registration Registration, rule string) bool {
+func ruleEnabled(registration domain.Registration, rule string) bool {
 	return len(registration.NotificationRules) == 0 || containsString(registration.NotificationRules, rule)
 }
 
-func ruleConfiguredForChannel(registration Registration, rule, channelID string) bool {
+func ruleConfiguredForChannel(registration domain.Registration, rule, channelID string) bool {
 	channelID = strings.TrimSpace(channelID)
 	if channelID != "" && registration.NotificationChannelRules != nil {
 		if rules, ok := registration.NotificationChannelRules[channelID]; ok {
@@ -545,7 +547,7 @@ func ruleConfiguredForChannel(registration Registration, rule, channelID string)
 	return ruleEnabled(registration, rule)
 }
 
-func ruleEnabledForChannel(registration Registration, rule, channelID string) bool {
+func ruleEnabledForChannel(registration domain.Registration, rule, channelID string) bool {
 	channelID = strings.TrimSpace(channelID)
 	if channelID != "" && registration.NotificationChannelMutedUntilEpochMillis != nil {
 		if mutedUntil := registration.NotificationChannelMutedUntilEpochMillis[channelID]; mutedUntil > time.Now().UTC().UnixMilli() {

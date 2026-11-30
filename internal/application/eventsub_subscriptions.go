@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 type eventSubSubscriptionSpec struct {
@@ -51,14 +54,14 @@ type appTokenResponse struct {
 }
 
 type eventSubManager struct {
-	cfg        Config
+	cfg        config.Config
 	http       *http.Client
 	mu         sync.Mutex
 	appToken   string
 	tokenUntil time.Time
 }
 
-func newEventSubManager(cfg Config) *eventSubManager {
+func newEventSubManager(cfg config.Config) *eventSubManager {
 	return &eventSubManager{
 		cfg: cfg,
 		http: &http.Client{
@@ -72,7 +75,7 @@ func (m *eventSubManager) enabled() bool {
 		m.cfg.TwitchClientID != "" && m.cfg.TwitchClientSecret != ""
 }
 
-func (m *eventSubManager) reconcile(ctx context.Context, registrations []Registration) (created, deleted int, err error) {
+func (m *eventSubManager) reconcile(ctx context.Context, registrations []domain.Registration) (created, deleted int, err error) {
 	if !m.enabled() {
 		return 0, 0, errors.New("EventSub subscription manager is not configured")
 	}
@@ -119,7 +122,7 @@ func (m *eventSubManager) reconcile(ctx context.Context, registrations []Registr
 	return created, deleted, errors.Join(failures...)
 }
 
-func desiredEventSubSubscriptions(cfg Config, registrations []Registration) []eventSubSubscriptionSpec {
+func desiredEventSubSubscriptions(cfg config.Config, registrations []domain.Registration) []eventSubSubscriptionSpec {
 	unique := map[string]eventSubSubscriptionSpec{}
 	appendSpec := func(eventType, version string, condition map[string]string) {
 		for key, value := range condition {
@@ -193,7 +196,7 @@ func desiredEventSubSubscriptions(cfg Config, registrations []Registration) []ev
 	return result
 }
 
-func anyRule(registration Registration, rules ...string) bool {
+func anyRule(registration domain.Registration, rules ...string) bool {
 	for _, rule := range rules {
 		if ruleEnabled(registration, rule) {
 			return true
@@ -202,7 +205,7 @@ func anyRule(registration Registration, rules ...string) bool {
 	return false
 }
 
-func anyRuleForChannel(registration Registration, channelID string, rules ...string) bool {
+func anyRuleForChannel(registration domain.Registration, channelID string, rules ...string) bool {
 	for _, rule := range rules {
 		if ruleConfiguredForChannel(registration, rule, channelID) {
 			return true
@@ -418,11 +421,11 @@ func (s *Server) adminReconcileEventSub(w http.ResponseWriter, r *http.Request) 
 	}
 	created, deleted, err := s.eventSub.reconcile(r.Context(), s.store.List())
 	if err != nil {
-		s.auditRecord(AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+		s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action: "eventsub.reconcile",
 		Status: "ok",
 		Detail: fmt.Sprintf("created=%d deleted=%d", created, deleted),
@@ -454,11 +457,11 @@ func (s *Server) adminDeleteEventSubSubscriptions(w http.ResponseWriter, r *http
 	}
 	deleted, err := s.eventSub.deleteAllForCallback(r.Context())
 	if err != nil {
-		s.auditRecord(AuditRecord{Action: "eventsub.delete_all", Status: "failed", Detail: err.Error()})
+		s.auditRecord(domain.AuditRecord{Action: "eventsub.delete_all", Status: "failed", Detail: err.Error()})
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.auditRecord(AuditRecord{Action: "eventsub.delete_all", Status: "ok", Detail: fmt.Sprintf("deleted=%d", deleted)})
+	s.auditRecord(domain.AuditRecord{Action: "eventsub.delete_all", Status: "ok", Detail: fmt.Sprintf("deleted=%d", deleted)})
 	writeJSON(w, http.StatusOK, map[string]int{"deleted": deleted})
 }
 
@@ -484,11 +487,11 @@ func (s *Server) runEventSubReconciler(ctx context.Context) {
 		created, deleted, err := s.eventSub.reconcile(runCtx, s.store.List())
 		if err != nil {
 			s.log.Warn("EventSub reconcile failed", "error", err)
-			s.auditRecord(AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+			s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
 			return
 		}
 		s.log.Info("EventSub reconciled", "created", created, "deleted", deleted)
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action: "eventsub.reconcile",
 			Status: "ok",
 			Detail: fmt.Sprintf("created=%d deleted=%d", created, deleted),

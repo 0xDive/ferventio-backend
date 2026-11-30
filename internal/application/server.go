@@ -13,22 +13,24 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type PushSender interface {
-	Send(context.Context, Registration, Notification) error
+	Send(context.Context, domain.Registration, domain.Notification) error
 }
 
 type Server struct {
-	cfg                         Config
-	store                       RegistrationRepository
-	authStore                   AuthRepository
+	cfg                         config.Config
+	store                       domain.RegistrationRepository
+	authStore                   domain.AuthRepository
 	sender                      PushSender
-	deliveries                  DeliveryRepository
-	audit                       AuditRepository
-	settingsSync                SettingsSyncRepository
-	readiness                   ReadinessChecker
+	deliveries                  domain.DeliveryRepository
+	audit                       domain.AuditRepository
+	settingsSync                domain.SettingsSyncRepository
+	readiness                   domain.ReadinessChecker
 	hub                         *PushHub
 	eventQueue                  chan queuedEventSub
 	eventInFlight               map[string]struct{}
@@ -52,14 +54,14 @@ type Server struct {
 // The process composition root owns concrete construction; application never opens
 // databases or reads deployment files directly.
 type Dependencies struct {
-	Config        Config
-	Registrations RegistrationRepository
-	Auth          AuthRepository
+	Config        config.Config
+	Registrations domain.RegistrationRepository
+	Auth          domain.AuthRepository
 	Sender        PushSender
-	Deliveries    DeliveryRepository
-	Audit         AuditRepository
-	Settings      SettingsSyncRepository
-	Readiness     ReadinessChecker
+	Deliveries    domain.DeliveryRepository
+	Audit         domain.AuditRepository
+	Settings      domain.SettingsSyncRepository
+	Readiness     domain.ReadinessChecker
 	Logger        *slog.Logger
 }
 
@@ -69,7 +71,7 @@ type Dependencies struct {
 func New(deps Dependencies) *Server {
 	readiness := deps.Readiness
 	if readiness == nil {
-		if checker, ok := deps.Registrations.(ReadinessChecker); ok {
+		if checker, ok := deps.Registrations.(domain.ReadinessChecker); ok {
 			readiness = checker
 		}
 	}
@@ -188,7 +190,7 @@ func (s *Server) vapidPublicKey(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "VAPID is not configured")
 		return
 	}
-	writeJSON(w, http.StatusOK, VAPIDResponse{PublicKey: s.cfg.VAPIDPublicKey})
+	writeJSON(w, http.StatusOK, domain.VAPIDResponse{PublicKey: s.cfg.VAPIDPublicKey})
 }
 
 func (s *Server) globalTwitchBadges(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +227,7 @@ func (s *Server) writeMetadataError(w http.ResponseWriter, err error) {
 
 func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 	installationID := r.PathValue("installationID")
-	var registration Registration
+	var registration domain.Registration
 	if err := s.decodeJSON(w, r, &registration); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -266,7 +268,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 			// A production server with OAuth enabled must never accept an orphaned
 			// installation. Otherwise an attacker could fill the registration store
 			// or bind arbitrary channel rules without completing Twitch authorization.
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:         "push.registration.upsert",
 				Status:         "unauthorized",
 				InstallationID: registration.InstallationID,
@@ -296,7 +298,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 				"user_id", credential.UserID,
 				"error", verifyErr,
 			)
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:         "push.registration.moderation_verify",
 				Status:         "failed_safe",
 				InstallationID: registration.InstallationID,
@@ -325,14 +327,14 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 	}
 	registration.UpdatedAt = time.Now().UTC()
 	if err := s.store.Upsert(registration); err != nil {
-		if errors.Is(err, ErrSecretMismatch) {
+		if errors.Is(err, domain.ErrDeviceSecretMismatch) {
 			writeError(w, http.StatusForbidden, "device secret mismatch")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "registration was not saved")
 		return
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "push.registration.upsert",
 		Status:         "ok",
 		InstallationID: registration.InstallationID,
@@ -346,16 +348,16 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteRegistration(w http.ResponseWriter, r *http.Request) {
 	err := s.store.Delete(r.PathValue("installationID"), r.Header.Get("X-Device-Secret"))
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, domain.ErrRegistrationNotFound):
 		writeError(w, http.StatusNotFound, "registration not found")
-	case errors.Is(err, ErrSecretMismatch):
+	case errors.Is(err, domain.ErrDeviceSecretMismatch):
 		writeError(w, http.StatusForbidden, "device secret mismatch")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "registration was not deleted")
 	default:
 		installationID := r.PathValue("installationID")
 		s.hub.Close(installationID)
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:         "push.registration.delete",
 			Status:         "ok",
 			InstallationID: installationID,
@@ -370,7 +372,7 @@ func (s *Server) selfTest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	notification := Notification{
+	notification := domain.Notification{
 		Title:     "Ferventio",
 		Body:      "Тестовое push-уведомление работает",
 		MessageID: fmt.Sprintf("self-test-%d", time.Now().UnixNano()),
@@ -389,7 +391,7 @@ func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	registration, err := s.store.Get(r.PathValue("installationID"))
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, domain.ErrRegistrationNotFound) {
 		writeError(w, http.StatusNotFound, "registration not found")
 		return
 	}
@@ -397,7 +399,7 @@ func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "registration lookup failed")
 		return
 	}
-	var notification Notification
+	var notification domain.Notification
 	if err := s.decodeJSON(w, r, &notification); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -417,21 +419,21 @@ func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "sent"})
 }
 
-func (s *Server) authorizeDevice(w http.ResponseWriter, r *http.Request) (Registration, bool) {
+func (s *Server) authorizeDevice(w http.ResponseWriter, r *http.Request) (domain.Registration, bool) {
 	registration, err := s.store.Authenticate(
 		r.PathValue("installationID"),
 		r.Header.Get("X-Device-Secret"),
 	)
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, domain.ErrRegistrationNotFound):
 		writeError(w, http.StatusNotFound, "registration not found")
-		return Registration{}, false
-	case errors.Is(err, ErrSecretMismatch):
+		return domain.Registration{}, false
+	case errors.Is(err, domain.ErrDeviceSecretMismatch):
 		writeError(w, http.StatusForbidden, "device secret mismatch")
-		return Registration{}, false
+		return domain.Registration{}, false
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "registration lookup failed")
-		return Registration{}, false
+		return domain.Registration{}, false
 	default:
 		return registration, true
 	}
@@ -450,7 +452,7 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, target any) 
 	return nil
 }
 
-func normalizeRegistration(registration *Registration) {
+func normalizeRegistration(registration *domain.Registration) {
 	registration.Platform = strings.ToLower(strings.TrimSpace(registration.Platform))
 	registration.Provider = strings.ToLower(strings.TrimSpace(registration.Provider))
 	registration.APNsDeviceToken = strings.TrimSpace(registration.APNsDeviceToken)
@@ -462,7 +464,7 @@ func normalizeRegistration(registration *Registration) {
 	}
 }
 
-func validateRegistration(registration Registration) error {
+func validateRegistration(registration domain.Registration) error {
 	if err := validateMobileDevice(registration.InstallationID, registration.DeviceSecret); err != nil {
 		return err
 	}
@@ -661,7 +663,7 @@ func (s *Server) releaseEventSub(messageID string) {
 	s.eventMu.Unlock()
 }
 
-func (s *Server) auditRecord(record AuditRecord) {
+func (s *Server) auditRecord(record domain.AuditRecord) {
 	if s.audit == nil {
 		return
 	}
@@ -688,14 +690,14 @@ func (s *Server) adminRetryEventSubInbox(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.deliveries.RetryEventSub(messageID, time.Now().UTC()); err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, domain.ErrRegistrationNotFound) {
 			writeError(w, http.StatusNotFound, "EventSub inbox item not found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "EventSub inbox item was not updated")
 		return
 	}
-	s.auditRecord(AuditRecord{Action: "eventsub.retry", Status: "queued", EventID: messageID})
+	s.auditRecord(domain.AuditRecord{Action: "eventsub.retry", Status: "queued", EventID: messageID})
 	for _, record := range s.deliveries.PendingEventSub(1_000, time.Now().UTC()) {
 		if record.MessageID == messageID {
 			_ = s.scheduleEventSub(record)

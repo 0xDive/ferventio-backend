@@ -14,6 +14,8 @@ import (
 
 	"reflect"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
@@ -59,7 +61,7 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := store.PutCredential(authCredential{
+	if err := store.PutCredential(domain.AuthCredential{
 		ID:              "credential",
 		ClientID:        "client",
 		UserID:          "user",
@@ -74,7 +76,7 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Keep the credential alive while the test refreshes it.
-	if err := store.PutHandoff("handoff", authHandoffRecord{
+	if err := store.PutHandoff("handoff", domain.AuthHandoffRecord{
 		CredentialID:   "credential",
 		InstallationID: "installation",
 		DeviceHash:     security.HashSecret("device-secret-that-is-long-enough-000000"),
@@ -86,7 +88,7 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client := newTwitchOAuthClient(Config{
+	client := newTwitchOAuthClient(config.Config{
 		TwitchClientID:     "client",
 		TwitchClientSecret: "secret",
 		TwitchIDBaseURL:    twitch.URL,
@@ -97,7 +99,7 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 	}, store)
 
 	var wg sync.WaitGroup
-	results := make(chan authCredential, 2)
+	results := make(chan domain.AuthCredential, 2)
 	errorsCh := make(chan error, 2)
 	for range 2 {
 		wg.Add(1)
@@ -166,7 +168,7 @@ func TestModeratedChannelIDsUsesVerifiedHelixPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := store.PutCredential(authCredential{
+	if err := store.PutCredential(domain.AuthCredential{
 		ID: "credential-1", ClientID: "client-id", UserID: "user-1", Login: "viewer",
 		Scopes: []string{"user:read:moderated_channels"}, AccessToken: "access-token", RefreshToken: "refresh-token",
 		AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now,
@@ -174,7 +176,7 @@ func TestModeratedChannelIDsUsesVerifiedHelixPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &twitchOAuthClient{
-		cfg:   Config{TwitchClientID: "client-id", TwitchHelixBaseURL: twitch.URL},
+		cfg:   config.Config{TwitchClientID: "client-id", TwitchHelixBaseURL: twitch.URL},
 		store: store,
 		http:  twitch.Client(),
 	}
@@ -222,7 +224,7 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := store.PutCredential(authCredential{
+	if err := store.PutCredential(domain.AuthCredential{
 		ID:              "credential-reserve",
 		ClientID:        "client",
 		UserID:          "user",
@@ -236,7 +238,7 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutHandoff("handoff-reserve", authHandoffRecord{
+	if err := store.PutHandoff("handoff-reserve", domain.AuthHandoffRecord{
 		CredentialID:   "credential-reserve",
 		InstallationID: "installation",
 		DeviceHash:     security.HashSecret("device-secret-that-is-long-enough-000000"),
@@ -248,7 +250,7 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client := newTwitchOAuthClient(Config{
+	client := newTwitchOAuthClient(config.Config{
 		TwitchClientID:         "client",
 		TwitchClientSecret:     "secret",
 		TwitchIDBaseURL:        twitch.URL,

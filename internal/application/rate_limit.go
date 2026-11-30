@@ -12,7 +12,8 @@ import (
 	"sync"
 	"time"
 
-	configpkg "github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 const (
@@ -55,10 +56,10 @@ type rateLimiter struct {
 
 func newRateLimiter(maxKeys int, idleTTL time.Duration) *rateLimiter {
 	if maxKeys <= 0 {
-		maxKeys = configpkg.DefaultRateLimitMaxKeys
+		maxKeys = config.DefaultRateLimitMaxKeys
 	}
 	if idleTTL <= 0 {
-		idleTTL = configpkg.DefaultRateLimitIdleTTL
+		idleTTL = config.DefaultRateLimitIdleTTL
 	}
 	return &rateLimiter{
 		buckets: make(map[string]rateLimitBucket),
@@ -210,7 +211,7 @@ func (s *Server) auditInvalidEventSubVerification(messageID string, verification
 		}
 	}
 	s.log.Warn("EventSub verification failed", "error", verificationErr, "message_id", messageID)
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:  "eventsub.verify",
 		Status:  "rejected",
 		EventID: messageID,
@@ -301,7 +302,7 @@ func (s *Server) auditRateLimitBlock(
 	if !auditDecision.Allowed {
 		return
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "security.rate_limit",
 		Status:         "blocked",
 		InstallationID: installationID,
@@ -381,58 +382,58 @@ func ipInPrefixes(address netip.Addr, prefixes []netip.Prefix) bool {
 	return false
 }
 
-func rateLimitGeneralPerMinute(cfg Config) int {
+func rateLimitGeneralPerMinute(cfg config.Config) int {
 	if cfg.RateLimitGeneralPerMinute > 0 {
 		return cfg.RateLimitGeneralPerMinute
 	}
-	return configpkg.DefaultRateLimitGeneralPerMinute
+	return config.DefaultRateLimitGeneralPerMinute
 }
 
-func rateLimitGeneralBurst(cfg Config) int {
+func rateLimitGeneralBurst(cfg config.Config) int {
 	if cfg.RateLimitGeneralBurst > 0 {
 		return cfg.RateLimitGeneralBurst
 	}
-	return configpkg.DefaultRateLimitGeneralBurst
+	return config.DefaultRateLimitGeneralBurst
 }
 
-func rateLimitAuthPerMinute(cfg Config) int {
+func rateLimitAuthPerMinute(cfg config.Config) int {
 	if cfg.RateLimitAuthPerMinute > 0 {
 		return cfg.RateLimitAuthPerMinute
 	}
-	return configpkg.DefaultRateLimitAuthPerMinute
+	return config.DefaultRateLimitAuthPerMinute
 }
 
-func rateLimitAuthBurst(cfg Config) int {
+func rateLimitAuthBurst(cfg config.Config) int {
 	if cfg.RateLimitAuthBurst > 0 {
 		return cfg.RateLimitAuthBurst
 	}
-	return configpkg.DefaultRateLimitAuthBurst
+	return config.DefaultRateLimitAuthBurst
 }
 
-func rateLimitInstallationPerMinute(cfg Config) int {
+func rateLimitInstallationPerMinute(cfg config.Config) int {
 	if cfg.RateLimitInstallationPerMinute > 0 {
 		return cfg.RateLimitInstallationPerMinute
 	}
-	return configpkg.DefaultRateLimitInstallationPerMinute
+	return config.DefaultRateLimitInstallationPerMinute
 }
 
-func rateLimitInstallationBurst(cfg Config) int {
+func rateLimitInstallationBurst(cfg config.Config) int {
 	if cfg.RateLimitInstallationBurst > 0 {
 		return cfg.RateLimitInstallationBurst
 	}
-	return configpkg.DefaultRateLimitInstallationBurst
+	return config.DefaultRateLimitInstallationBurst
 }
 
-func rateLimitAdminPerMinute(cfg Config) int {
+func rateLimitAdminPerMinute(cfg config.Config) int {
 	if cfg.RateLimitAdminPerMinute > 0 {
 		return cfg.RateLimitAdminPerMinute
 	}
-	return configpkg.DefaultRateLimitAdminPerMinute
+	return config.DefaultRateLimitAdminPerMinute
 }
 
-func rateLimitAdminBurst(cfg Config) int {
+func rateLimitAdminBurst(cfg config.Config) int {
 	if cfg.RateLimitAdminBurst > 0 {
 		return cfg.RateLimitAdminBurst
 	}
-	return configpkg.DefaultRateLimitAdminBurst
+	return config.DefaultRateLimitAdminBurst
 }

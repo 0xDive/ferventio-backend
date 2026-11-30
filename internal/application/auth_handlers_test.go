@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -55,7 +56,7 @@ func TestServerOAuthMobileFlow(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	cfg := Config{
+	cfg := config.Config{
 		TwitchClientID:        "server-client",
 		TwitchClientSecret:    "server-secret",
 		TwitchRedirectURL:     "https://auth.example.test/v1/auth/twitch/callback",

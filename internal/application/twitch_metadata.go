@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -47,7 +48,7 @@ type twitchMetadataClient struct {
 	badgeRequests singleflight.Group
 }
 
-func newTwitchMetadataClient(cfg Config) *twitchMetadataClient {
+func newTwitchMetadataClient(cfg config.Config) *twitchMetadataClient {
 	return &twitchMetadataClient{
 		clientID:     cfg.TwitchClientID,
 		clientSecret: cfg.TwitchClientSecret,

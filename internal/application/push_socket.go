@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 const (
@@ -217,7 +219,7 @@ func (h *PushHub) Send(installationID string, message socketServerMessage) error
 	connection := h.connections[installationID]
 	h.mu.RUnlock()
 	if connection == nil {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	if err := connection.sendJSON(message); err != nil {
 		connection.close()
@@ -264,12 +266,12 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 	registration, err := s.authenticatePushSocket(connection)
 	if err != nil {
 		_ = connection.sendJSON(socketServerMessage{Type: "error", Message: err.Error()})
-		s.auditRecord(AuditRecord{Action: "push.socket.authenticate", Status: "rejected", Detail: err.Error()})
+		s.auditRecord(domain.AuditRecord{Action: "push.socket.authenticate", Status: "rejected", Detail: err.Error()})
 		return
 	}
 	releasePreAuth()
 	s.hub.Attach(connection)
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "push.socket.connect",
 		Status:         "connected",
 		InstallationID: registration.InstallationID,
@@ -277,7 +279,7 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 	})
 	defer func() {
 		s.hub.Detach(connection)
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:         "push.socket.disconnect",
 			Status:         "disconnected",
 			InstallationID: registration.InstallationID,
@@ -314,7 +316,7 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 			case "ack":
 				if message.EventID != "" {
 					if err := s.deliveries.Ack(connection.installationID, message.EventID, time.Now().UTC()); err == nil {
-						s.auditRecord(AuditRecord{
+						s.auditRecord(domain.AuditRecord{
 							Action:         "push.delivery.ack",
 							Status:         "acked",
 							InstallationID: connection.installationID,
@@ -350,20 +352,20 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) authenticatePushSocket(connection *pushSocketConnection) (Registration, error) {
+func (s *Server) authenticatePushSocket(connection *pushSocketConnection) (domain.Registration, error) {
 	payload, err := connection.readTextWithDeadline(time.Now().Add(pushSocketAuthenticationTimeout))
 	if err != nil {
-		return Registration{}, fmt.Errorf("read authentication: %w", err)
+		return domain.Registration{}, fmt.Errorf("read authentication: %w", err)
 	}
 	var message socketClientMessage
 	if err := json.Unmarshal(payload, &message); err != nil {
-		return Registration{}, errors.New("invalid authentication JSON")
+		return domain.Registration{}, errors.New("invalid authentication JSON")
 	}
 	if err := validatePushSocketAuthentication(message); err != nil {
-		return Registration{}, err
+		return domain.Registration{}, err
 	}
 	if err := validateMobileDevice(message.InstallationID, message.DeviceSecret); err != nil {
-		return Registration{}, errors.New("push authentication failed")
+		return domain.Registration{}, errors.New("push authentication failed")
 	}
 	decision := s.takeInstallationRateLimit(message.InstallationID, message.DeviceSecret)
 	if !decision.Allowed {
@@ -379,14 +381,14 @@ func (s *Server) authenticatePushSocket(connection *pushSocketConnection) (Regis
 		if retrySeconds < 1 {
 			retrySeconds = 1
 		}
-		return Registration{}, fmt.Errorf("push authentication rate limited; retry after %ds", retrySeconds)
+		return domain.Registration{}, fmt.Errorf("push authentication rate limited; retry after %ds", retrySeconds)
 	}
 	registration, err := s.store.Authenticate(message.InstallationID, message.DeviceSecret)
 	if err != nil {
-		return Registration{}, errors.New("push authentication failed")
+		return domain.Registration{}, errors.New("push authentication failed")
 	}
 	if registration.Provider != "embedded_socket" {
-		return Registration{}, errors.New("push authentication failed")
+		return domain.Registration{}, errors.New("push authentication failed")
 	}
 	connection.installationID = registration.InstallationID
 	if message.LastEventID != "" {
@@ -498,7 +500,7 @@ func (s *Server) flushPending(installationID string) {
 				Payload: &payload,
 			})
 			if err != nil {
-				if !errors.Is(err, ErrNotFound) {
+				if !errors.Is(err, domain.ErrRegistrationNotFound) {
 					_ = s.deliveries.MarkFailed(record.ID, err, time.Now().UTC())
 				}
 				return
@@ -516,7 +518,7 @@ func (s *Server) flushPending(installationID string) {
 		}
 		if err != nil {
 			_ = s.deliveries.MarkFailed(record.ID, err, time.Now().UTC())
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:         "push.delivery.send",
 				Status:         "failed",
 				InstallationID: registration.InstallationID,
@@ -533,7 +535,7 @@ func (s *Server) flushPending(installationID string) {
 		sentAt := time.Now().UTC()
 		_ = s.deliveries.MarkSent(record.ID, sentAt)
 		_ = s.deliveries.Ack(registration.InstallationID, record.EventID, sentAt)
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:         "push.delivery.send",
 			Status:         "acked",
 			InstallationID: registration.InstallationID,

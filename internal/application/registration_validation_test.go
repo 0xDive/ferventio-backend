@@ -3,18 +3,20 @@ package application
 import (
 	"strings"
 	"testing"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestValidateRegistration(t *testing.T) {
 	strongSecret := strings.Repeat("s", 48)
 	tests := []struct {
 		name         string
-		registration Registration
+		registration domain.Registration
 		wantError    bool
 	}{
 		{
 			name: "android fcm",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID:       "installation",
 				DeviceSecret:         strongSecret,
 				Provider:             "fcm",
@@ -24,7 +26,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "android unifiedpush",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID: "installation",
 				DeviceSecret:   strongSecret,
 				Provider:       "unifiedpush",
@@ -36,7 +38,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "ios apns",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID:  "installation",
 				DeviceSecret:    strongSecret,
 				Provider:        "apns",
@@ -46,7 +48,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "weak device secret",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID: "installation",
 				DeviceSecret:   "short",
 				Provider:       "embedded_socket",
@@ -56,7 +58,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "missing fcm fid",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID: "installation",
 				DeviceSecret:   strongSecret,
 				Provider:       "fcm",
@@ -66,7 +68,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "missing apns token",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID: "installation",
 				DeviceSecret:   strongSecret,
 				Provider:       "apns",
@@ -76,7 +78,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "apns cannot claim android",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID:  "installation",
 				DeviceSecret:    strongSecret,
 				Provider:        "apns",
@@ -87,7 +89,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "fcm cannot claim ios",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID:       "installation",
 				DeviceSecret:         strongSecret,
 				Provider:             "fcm",
@@ -98,7 +100,7 @@ func TestValidateRegistration(t *testing.T) {
 		},
 		{
 			name: "unsupported platform",
-			registration: Registration{
+			registration: domain.Registration{
 				InstallationID: "installation",
 				DeviceSecret:   strongSecret,
 				Provider:       "embedded_socket",
@@ -119,7 +121,7 @@ func TestValidateRegistration(t *testing.T) {
 }
 
 func TestNormalizeRegistrationDefaultsMissingPlatformToAndroid(t *testing.T) {
-	registration := Registration{}
+	registration := domain.Registration{}
 	normalizeRegistration(&registration)
 	if registration.Platform != "android" {
 		t.Fatalf("Platform = %q, want android", registration.Platform)
@@ -127,7 +129,7 @@ func TestNormalizeRegistrationDefaultsMissingPlatformToAndroid(t *testing.T) {
 }
 
 func TestNormalizeRegistrationCanonicalizesTransport(t *testing.T) {
-	registration := Registration{
+	registration := domain.Registration{
 		Platform:        " IOS ",
 		Provider:        " APNS ",
 		APNsDeviceToken: "  0123ABCD  ",

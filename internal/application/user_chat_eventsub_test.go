@@ -11,11 +11,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestAssignUserChatChannelsKeepsModeratedChannelsOnUserTransport(t *testing.T) {
-	registrations := []Registration{
+	registrations := []domain.Registration{
 		{
 			UserID:              "user-a",
 			ChannelIDs:          []string{"channel-1", "channel-2"},
@@ -40,7 +42,7 @@ func TestAssignUserChatChannelsKeepsModeratedChannelsOnUserTransport(t *testing.
 }
 
 func TestAssignUserChatChannelsKeepsViewerChannelsWithoutWebhook(t *testing.T) {
-	registrations := []Registration{
+	registrations := []domain.Registration{
 		{
 			UserID:            "viewer",
 			ChannelIDs:        []string{"channel-2", "channel-1"},
@@ -55,7 +57,7 @@ func TestAssignUserChatChannelsKeepsViewerChannelsWithoutWebhook(t *testing.T) {
 }
 
 func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
-	registrations := []Registration{
+	registrations := []domain.Registration{
 		{
 			UserID:            "viewer",
 			ChannelIDs:        []string{"channel-1", "channel-2"},
@@ -136,7 +138,7 @@ func TestCreateUserChatSubscriptionUsesUserTokenAndWebSocketTransport(t *testing
 	}))
 	defer server.Close()
 
-	application := &Server{cfg: Config{
+	application := &Server{cfg: config.Config{
 		TwitchClientID:     "client-id",
 		TwitchHelixBaseURL: server.URL,
 	}}

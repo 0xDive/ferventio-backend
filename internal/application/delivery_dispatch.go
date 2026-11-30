@@ -6,13 +6,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 func (s *Server) deliverToRegistration(
 	_ context.Context,
-	registration Registration,
-	notification Notification,
+	registration domain.Registration,
+	notification domain.Notification,
 ) error {
 	now := time.Now().UTC()
 	if notification.EventID == "" {
@@ -32,12 +33,12 @@ func (s *Server) deliverToRegistration(
 	if err != nil {
 		return fmt.Errorf("create delivery id: %w", err)
 	}
-	record, created, err := s.deliveries.Enqueue(DeliveryRecord{
+	record, created, err := s.deliveries.Enqueue(domain.DeliveryRecord{
 		ID:             deliveryID,
 		EventID:        notification.EventID,
 		InstallationID: registration.InstallationID,
 		Notification:   notification,
-		Status:         deliveryStatusPending,
+		Status:         domain.DeliveryStatusPending,
 		AvailableAt:    now,
 		ExpiresAt:      now.Add(notificationTTL(notification.Type)),
 		CreatedAt:      now,
@@ -46,7 +47,7 @@ func (s *Server) deliverToRegistration(
 		return fmt.Errorf("enqueue notification: %w", err)
 	}
 	if created {
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action:         "push.delivery.enqueue",
 			Status:         "pending",
 			InstallationID: registration.InstallationID,

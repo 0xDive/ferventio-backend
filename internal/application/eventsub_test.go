@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
@@ -43,7 +45,7 @@ func TestEventSubWebhookChallengeResponse(t *testing.T) {
 	messageID := "message-challenge"
 	timestamp := now.Format(time.RFC3339Nano)
 	server := &Server{
-		cfg:        Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
+		cfg:        config.Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
 		deliveries: memory.NewDeliveryStore(),
 		audit:      memory.NewAuditStore(),
 		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -79,7 +81,7 @@ func TestEventSubWebhookPersistsBeforeAcknowledgement(t *testing.T) {
 	messageID := "message-persisted"
 	timestamp := now.Format(time.RFC3339Nano)
 	server := &Server{
-		cfg:           Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
+		cfg:           config.Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
 		deliveries:    memory.NewDeliveryStore(),
 		audit:         memory.NewAuditStore(),
 		eventQueue:    make(chan queuedEventSub, 1),
@@ -105,7 +107,7 @@ func TestEventSubWebhookPersistsBeforeAcknowledgement(t *testing.T) {
 }
 
 func TestChatNotificationRouting(t *testing.T) {
-	registration := Registration{
+	registration := domain.Registration{
 		UserID: "viewer-1", UserLogin: "viewer",
 		ChannelIDs:         []string{"channel-1"},
 		NotificationRules:  []string{"mention", "reply", "highlight", "selected_user"},
@@ -145,7 +147,7 @@ func TestChatNotificationRouting(t *testing.T) {
 }
 
 func TestNotificationRoutingHonorsPerChannelRules(t *testing.T) {
-	registration := Registration{
+	registration := domain.Registration{
 		UserID:            "viewer-1",
 		UserLogin:         "viewer",
 		ChannelIDs:        []string{"channel-1", "channel-2"},
@@ -182,7 +184,7 @@ func TestNotificationRoutingHonorsPerChannelRules(t *testing.T) {
 }
 
 func TestNotificationRoutingHonorsTemporaryChannelMute(t *testing.T) {
-	registration := Registration{
+	registration := domain.Registration{
 		UserID:            "viewer-1",
 		UserLogin:         "viewer",
 		ChannelIDs:        []string{"channel-1"},
@@ -210,8 +212,8 @@ func TestNotificationRoutingHonorsTemporaryChannelMute(t *testing.T) {
 }
 
 func TestDesiredEventSubSubscriptionsHonorsPerChannelRules(t *testing.T) {
-	cfg := Config{EventSubCallbackURL: "https://example.com/v1/eventsub/webhook", EventSubSecret: "secret-value-1234"}
-	registration := Registration{
+	cfg := config.Config{EventSubCallbackURL: "https://example.com/v1/eventsub/webhook", EventSubSecret: "secret-value-1234"}
+	registration := domain.Registration{
 		UserID:              "viewer-1",
 		ChannelIDs:          []string{"channel-1", "channel-2"},
 		ModeratorChannelIDs: []string{"channel-1", "channel-2"},
@@ -223,7 +225,7 @@ func TestDesiredEventSubSubscriptionsHonorsPerChannelRules(t *testing.T) {
 			"channel-2": time.Now().UTC().Add(time.Hour).UnixMilli(),
 		},
 	}
-	subscriptions := desiredEventSubSubscriptions(cfg, []Registration{registration})
+	subscriptions := desiredEventSubSubscriptions(cfg, []domain.Registration{registration})
 	keys := make(map[string]bool, len(subscriptions))
 	for _, subscription := range subscriptions {
 		keys[eventSubSpecKey(subscription.Type, subscription.Version, subscription.Condition)] = true
@@ -247,8 +249,8 @@ func TestDesiredEventSubSubscriptionsHonorsPerChannelRules(t *testing.T) {
 }
 
 func TestDesiredEventSubSubscriptions(t *testing.T) {
-	cfg := Config{EventSubCallbackURL: "https://example.com/v1/eventsub/webhook", EventSubSecret: "secret-value-1234"}
-	registrations := []Registration{
+	cfg := config.Config{EventSubCallbackURL: "https://example.com/v1/eventsub/webhook", EventSubSecret: "secret-value-1234"}
+	registrations := []domain.Registration{
 		{
 			UserID: "viewer-1", ChannelIDs: []string{"channel-1"}, ModeratorChannelIDs: []string{"channel-1"},
 			NotificationRules: []string{"mention", "automod_hold", "moderation_action", "stream_online"},
@@ -258,7 +260,7 @@ func TestDesiredEventSubSubscriptions(t *testing.T) {
 			NotificationRules: []string{"reward", "subscription"},
 		},
 	}
-	registrations = append(registrations, Registration{
+	registrations = append(registrations, domain.Registration{
 		UserID: "viewer-3", ChannelIDs: []string{"channel-3"},
 		NotificationRules: []string{"mention", "reply", "highlight"},
 	})
@@ -317,7 +319,7 @@ func TestEventSubAppTokenKeepsClientSecretOutOfURL(t *testing.T) {
 	}))
 	defer server.Close()
 
-	manager := newEventSubManager(Config{
+	manager := newEventSubManager(config.Config{
 		TwitchIDBaseURL:    server.URL,
 		TwitchClientID:     "client-id",
 		TwitchClientSecret: "secret-value",
@@ -367,7 +369,7 @@ func (r *failIfReadReader) Read(_ []byte) (int, error) {
 func TestEventSubMalformedHeadersRejectedBeforeBodyRead(t *testing.T) {
 	body := &failIfReadReader{}
 	server := newTestServer(Dependencies{
-		Config: Config{EventSubSecret: "eventsub-secret-value", RequestBodyMaxBytes: 64 << 10},
+		Config: config.Config{EventSubSecret: "eventsub-secret-value", RequestBodyMaxBytes: 64 << 10},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	request := httptest.NewRequest(http.MethodPost, "/v1/eventsub/webhook", body)

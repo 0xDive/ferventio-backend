@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 type settingsSyncPutRequest struct {
@@ -62,7 +64,7 @@ func (s *Server) putSettingsSync(w http.ResponseWriter, r *http.Request) {
 		header.ContentHash,
 		request.Payload,
 	)
-	if errors.Is(err, ErrSettingsSyncConflict) {
+	if errors.Is(err, domain.ErrSettingsSyncConflict) {
 		noStore(w)
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":    "settings revision conflict",
@@ -75,7 +77,7 @@ func (s *Server) putSettingsSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to save settings snapshot")
 		return
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "settings.sync.put",
 		Status:         "ok",
 		InstallationID: session.InstallationID,
@@ -125,7 +127,7 @@ func (s *Server) restoreSettingsSyncRevision(w http.ResponseWriter, r *http.Requ
 	}
 	snapshot, err := s.settingsSync.Restore(credential.UserID, session.InstallationID, revision)
 	switch {
-	case errors.Is(err, ErrSettingsSyncRevisionNotFound):
+	case errors.Is(err, domain.ErrSettingsSyncRevisionNotFound):
 		writeError(w, http.StatusNotFound, "settings revision not found")
 		return
 	case err != nil:
@@ -133,7 +135,7 @@ func (s *Server) restoreSettingsSyncRevision(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "failed to restore settings revision")
 		return
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "settings.sync.restore",
 		Status:         "ok",
 		InstallationID: session.InstallationID,
@@ -147,19 +149,19 @@ func (s *Server) restoreSettingsSyncRevision(w http.ResponseWriter, r *http.Requ
 func (s *Server) authorizeSettingsSync(
 	w http.ResponseWriter,
 	r *http.Request,
-) (authCredential, authSessionRecord, bool) {
+) (domain.AuthCredential, domain.AuthSessionRecord, bool) {
 	if s.authStore == nil || s.settingsSync == nil {
 		writeError(w, http.StatusServiceUnavailable, "settings sync is not configured")
-		return authCredential{}, authSessionRecord{}, false
+		return domain.AuthCredential{}, domain.AuthSessionRecord{}, false
 	}
 	session, ok := s.authorizeMobileSession(w, r)
 	if !ok {
-		return authCredential{}, authSessionRecord{}, false
+		return domain.AuthCredential{}, domain.AuthSessionRecord{}, false
 	}
 	credential, err := s.authStore.GetCredential(session.CredentialID)
 	if err != nil || credential.UserID == "" {
 		writeError(w, http.StatusUnauthorized, "Twitch authorization is missing")
-		return authCredential{}, authSessionRecord{}, false
+		return domain.AuthCredential{}, domain.AuthSessionRecord{}, false
 	}
 	return credential, session, true
 }
