@@ -67,3 +67,47 @@ import _ "` + modulePath + `/internal/storage/memory"`,
 		t.Fatalf("expected only the build-tagged production import to be rejected, got %v", violations)
 	}
 }
+
+func TestCanonicalOwnership(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"cmd/ferventio-backend/main.go": `package main
+import "` + modulePath + `/internal/storage/postgres"`,
+		"internal/application/aliases.go": `package application
+import d "` + modulePath + `/internal/domain"
+type Registration = d.Registration
+var ErrNotFound = d.ErrRegistrationNotFound
+const maxRecords = d.MaxDeliveryRecords`,
+		"internal/storage/postgres/dot.go": `package postgres
+import . "` + modulePath + `/internal/domain"`,
+		"internal/application/allowed.go": `package application
+import "` + modulePath + `/internal/domain"
+type localRecord domain.Registration
+const smallerLimit = domain.MaxDeliveryRecords / 2
+func newRegistration() domain.Registration { return domain.Registration{} }`,
+		"internal/application/fixture_test.go": `package application
+import "` + modulePath + `/internal/domain"
+type fixture = domain.Registration`,
+	}
+	for path, contents := range files {
+		absolute := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(absolute), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(absolute, []byte(contents), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	violations, err := checkImports(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(violations) != 4 {
+		t.Fatalf("want three canonical re-exports and one dot import, got %v", violations)
+	}
+	for _, expected := range []string{"re-export Registration", "re-export ErrNotFound", "re-export maxRecords", "dot import"} {
+		if !strings.Contains(strings.Join(violations, "\n"), expected) {
+			t.Errorf("missing violation %q in %v", expected, violations)
+		}
+	}
+}

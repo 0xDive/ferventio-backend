@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -55,6 +56,45 @@ func importAllowed(source, target string, test bool) bool {
 	return false
 }
 
+// canonicalReexports identifies direct package-level aliases of authoritative
+// types, errors, constants and functions. A new named type or a derived value
+// is not a re-export. This rule intentionally does not type-check expressions.
+func canonicalReexports(file *ast.File, owners map[string]bool) []string {
+	var names []string
+	isCanonicalSelector := func(expr ast.Expr) bool {
+		selector, ok := expr.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		pkg, ok := selector.X.(*ast.Ident)
+		return ok && owners[pkg.Name]
+	}
+	for _, declaration := range file.Decls {
+		decl, ok := declaration.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range decl.Specs {
+			switch spec := spec.(type) {
+			case *ast.TypeSpec:
+				if spec.Assign.IsValid() && isCanonicalSelector(spec.Type) {
+					names = append(names, spec.Name.Name)
+				}
+			case *ast.ValueSpec:
+				if len(spec.Names) != len(spec.Values) {
+					continue
+				}
+				for i, value := range spec.Values {
+					if spec.Names[i].Name != "_" && isCanonicalSelector(value) {
+						names = append(names, spec.Names[i].Name)
+					}
+				}
+			}
+		}
+	}
+	return names
+}
+
 // Inspect every source file, including build-tagged files; Go's parser ignores
 // mentions of package paths in comments, SQL, and ordinary string literals.
 func checkImports(root string) ([]string, error) {
@@ -79,10 +119,11 @@ func checkImports(root string) ([]string, error) {
 				return nil
 			}
 			isTest := strings.HasSuffix(relative, "_test.go")
-			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 			if err != nil {
 				return err
 			}
+			canonicalOwners := make(map[string]bool)
 			for _, spec := range file.Imports {
 				importPath, err := strconv.Unquote(spec.Path.Value)
 				if err != nil {
@@ -93,11 +134,26 @@ func checkImports(root string) ([]string, error) {
 				}
 				targetPath := strings.TrimPrefix(importPath, modulePath+"/")
 				target := packageGroup(targetPath)
+				if spec.Name != nil && spec.Name.Name == "." {
+					violations = append(violations, fmt.Sprintf("%s: dot import hides ownership of %s", relative, importPath))
+				}
+				if targetPath == "internal/domain" || targetPath == "internal/config" || targetPath == "internal/security" {
+					name := filepath.Base(importPath)
+					if spec.Name != nil {
+						name = spec.Name.Name
+					}
+					canonicalOwners[name] = true
+				}
 				if source == "cmd/ferventio-backend" && !isTest && targetPath == "internal/storage/postgres" {
 					postgresWired = true
 				}
 				if !importAllowed(source, target, isTest) {
 					violations = append(violations, fmt.Sprintf("%s: forbidden import %s", relative, importPath))
+				}
+			}
+			if !isTest && (source == "internal/application" || source == "internal/storage/memory" || source == "internal/storage/postgres") {
+				for _, name := range canonicalReexports(file, canonicalOwners) {
+					violations = append(violations, fmt.Sprintf("%s: direct canonical re-export %s; use the owning package", relative, name))
 				}
 			}
 			return nil
