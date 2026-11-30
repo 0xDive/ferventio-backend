@@ -132,7 +132,7 @@ func (s *DeliveryStore) MarkSent(id string, sentAt time.Time) error {
 	record.AttemptCount++
 	record.SentAt = sentAt
 	record.LastError = ""
-	record.AvailableAt = sentAt.Add(retryDelay(record.AttemptCount))
+	record.AvailableAt = sentAt.Add(domain.DeliveryRetryDelay(record.AttemptCount))
 	s.state.Records[id] = record
 	return s.persistLocked()
 }
@@ -145,12 +145,15 @@ func (s *DeliveryStore) MarkFailed(id string, failure error, failedAt time.Time)
 		return domain.ErrRegistrationNotFound
 	}
 	record.AttemptCount++
-	record.LastError = failure.Error()
-	if record.AttemptCount >= 8 || !failedAt.Before(record.ExpiresAt) {
+	record.LastError = ""
+	if failure != nil {
+		record.LastError = failure.Error()
+	}
+	if record.AttemptCount >= domain.DeliveryFailureMaxAttempts || !failedAt.Before(record.ExpiresAt) {
 		record.Status = domain.DeliveryStatusDead
 	} else {
 		record.Status = domain.DeliveryStatusPending
-		record.AvailableAt = failedAt.Add(retryDelay(record.AttemptCount))
+		record.AvailableAt = failedAt.Add(domain.DeliveryRetryDelay(record.AttemptCount))
 	}
 	s.state.Records[id] = record
 	return s.persistLocked()
@@ -338,14 +341,15 @@ func (s *DeliveryStore) MarkEventSubFailed(messageID string, failure error, fail
 	}
 	record.AttemptCount++
 	record.LastAttemptAt = failedAt
+	record.LastError = ""
 	if failure != nil {
 		record.LastError = failure.Error()
 	}
-	if record.AttemptCount >= 8 || !failedAt.Before(record.ExpiresAt) {
+	if record.AttemptCount >= domain.DeliveryFailureMaxAttempts || !failedAt.Before(record.ExpiresAt) {
 		record.Status = domain.EventSubInboxStatusDead
 	} else {
 		record.Status = domain.EventSubInboxStatusPending
-		record.AvailableAt = failedAt.Add(retryDelay(record.AttemptCount))
+		record.AvailableAt = failedAt.Add(domain.DeliveryRetryDelay(record.AttemptCount))
 	}
 	s.state.EventSubInbox[messageID] = record
 	return s.persistLocked()
@@ -553,20 +557,6 @@ func (s *DeliveryStore) trimCompletedDeliveriesLocked(limit int) {
 
 func (s *DeliveryStore) persistLocked() error {
 	return nil
-}
-func retryDelay(attempt int) time.Duration {
-	if attempt < 1 {
-		attempt = 1
-	}
-	seconds := 1 << minInt(attempt-1, 6)
-	return time.Duration(seconds) * time.Second
-}
-
-func minInt(left, right int) int {
-	if left < right {
-		return left
-	}
-	return right
 }
 
 // NewDeliveryStore creates an isolated in-memory delivery repository.

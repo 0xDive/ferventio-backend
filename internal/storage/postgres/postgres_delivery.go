@@ -153,6 +153,13 @@ func (s *PostgresStorage) PendingForInstallation(installationID string, limit in
 	return result
 }
 
+// retryDelaySQL indexes the canonical domain schedule using the row's old
+// attempt_count. Clamp before adding one so the index cannot overflow.
+const retryDelaySQL = `make_interval(secs => ($3::integer[])[LEAST(GREATEST(attempt_count, 0), cardinality($3::integer[]) - 1) + 1])`
+
+// Both failure updates bind the same schedule and maximum-attempt policy.
+const retryExhaustedSQL = `attempt_count + 1 >= $5 OR $2 >= expires_at`
+
 func (s *PostgresStorage) MarkSent(id string, sentAt time.Time) error {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
@@ -160,8 +167,8 @@ func (s *PostgresStorage) MarkSent(id string, sentAt time.Time) error {
 		UPDATE deliveries SET
 			status = 'sent', attempt_count = attempt_count + 1,
 			sent_at = $2, last_error = '',
-			available_at = $2 + make_interval(secs => LEAST(64, power(2, GREATEST(attempt_count, 0))::int))
-		WHERE id = $1`, id, sentAt)
+			available_at = $2 + `+retryDelaySQL+`
+		WHERE id = $1`, id, sentAt, domain.DeliveryRetryScheduleSeconds())
 	if err != nil {
 		return fmtDatabase("mark delivery sent", err)
 	}
@@ -181,13 +188,13 @@ func (s *PostgresStorage) MarkFailed(id string, failure error, failedAt time.Tim
 	command, err := s.pool.Exec(ctx, `
 		UPDATE deliveries SET
 			attempt_count = attempt_count + 1,
-			last_error = $3,
-			status = CASE WHEN attempt_count + 1 >= 8 OR $2 >= expires_at THEN 'dead' ELSE 'pending' END,
+			last_error = $4,
+			status = CASE WHEN `+retryExhaustedSQL+` THEN 'dead' ELSE 'pending' END,
 			available_at = CASE
-				WHEN attempt_count + 1 >= 8 OR $2 >= expires_at THEN available_at
-				ELSE $2 + make_interval(secs => LEAST(64, power(2, GREATEST(attempt_count, 0))::int))
+				WHEN `+retryExhaustedSQL+` THEN available_at
+				ELSE $2 + `+retryDelaySQL+`
 			END
-		WHERE id = $1`, id, failedAt, message)
+		WHERE id = $1`, id, failedAt, domain.DeliveryRetryScheduleSeconds(), message, domain.DeliveryFailureMaxAttempts)
 	if err != nil {
 		return fmtDatabase("mark delivery failed", err)
 	}
@@ -395,13 +402,13 @@ func (s *PostgresStorage) MarkEventSubFailed(messageID string, failure error, fa
 		UPDATE eventsub_inbox SET
 			attempt_count = attempt_count + 1,
 			last_attempt_at = $2,
-			last_error = $3,
-			status = CASE WHEN attempt_count + 1 >= 8 OR $2 >= expires_at THEN 'dead' ELSE 'pending' END,
+			last_error = $4,
+			status = CASE WHEN `+retryExhaustedSQL+` THEN 'dead' ELSE 'pending' END,
 			available_at = CASE
-				WHEN attempt_count + 1 >= 8 OR $2 >= expires_at THEN available_at
-				ELSE $2 + make_interval(secs => LEAST(64, power(2, GREATEST(attempt_count, 0))::int))
+				WHEN `+retryExhaustedSQL+` THEN available_at
+				ELSE $2 + `+retryDelaySQL+`
 			END
-		WHERE message_id = $1`, messageID, failedAt, message)
+		WHERE message_id = $1`, messageID, failedAt, domain.DeliveryRetryScheduleSeconds(), message, domain.DeliveryFailureMaxAttempts)
 	if err != nil {
 		return fmtDatabase("mark EventSub inbox failed", err)
 	}
