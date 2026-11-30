@@ -189,3 +189,12 @@ func normalizeLimit(limit, fallback, maximum int) int {
 	}
 	return limit
 }
+
+// fmtDatabase annotates a database failure without turning successful
+// operations into errors. Preserve errors.Is/errors.As for callers.
+func fmtDatabase(operation string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", operation, err)
+}

@@ -167,7 +167,7 @@ func (s *PostgresStorage) MarkSent(id string, sentAt time.Time) error {
 		UPDATE deliveries SET
 			status = 'sent', attempt_count = attempt_count + 1,
 			sent_at = $2, last_error = '',
-			available_at = $2 + `+retryDelaySQL+`
+			available_at = $2::timestamptz + `+retryDelaySQL+`
 		WHERE id = $1`, id, sentAt, domain.DeliveryRetryScheduleSeconds())
 	if err != nil {
 		return fmtDatabase("mark delivery sent", err)
@@ -192,7 +192,7 @@ func (s *PostgresStorage) MarkFailed(id string, failure error, failedAt time.Tim
 			status = CASE WHEN `+retryExhaustedSQL+` THEN 'dead' ELSE 'pending' END,
 			available_at = CASE
 				WHEN `+retryExhaustedSQL+` THEN available_at
-				ELSE $2 + `+retryDelaySQL+`
+				ELSE $2::timestamptz + `+retryDelaySQL+`
 			END
 		WHERE id = $1`, id, failedAt, domain.DeliveryRetryScheduleSeconds(), message, domain.DeliveryFailureMaxAttempts)
 	if err != nil {
@@ -406,7 +406,7 @@ func (s *PostgresStorage) MarkEventSubFailed(messageID string, failure error, fa
 			status = CASE WHEN `+retryExhaustedSQL+` THEN 'dead' ELSE 'pending' END,
 			available_at = CASE
 				WHEN `+retryExhaustedSQL+` THEN available_at
-				ELSE $2 + `+retryDelaySQL+`
+				ELSE $2::timestamptz + `+retryDelaySQL+`
 			END
 		WHERE message_id = $1`, messageID, failedAt, domain.DeliveryRetryScheduleSeconds(), message, domain.DeliveryFailureMaxAttempts)
 	if err != nil {
@@ -424,7 +424,7 @@ func (s *PostgresStorage) RetryEventSub(messageID string, now time.Time) error {
 	command, err := s.pool.Exec(ctx, `
 		UPDATE eventsub_inbox SET
 			status = 'pending', attempt_count = 0, available_at = $2,
-			expires_at = $2 + interval '24 hours', last_error = ''
+			expires_at = $2::timestamptz + interval '24 hours', last_error = ''
 		WHERE message_id = $1`, messageID, now)
 	if err != nil {
 		return fmtDatabase("retry EventSub inbox record", err)

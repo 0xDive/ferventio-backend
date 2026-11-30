@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -181,5 +182,53 @@ func checkEventSubRetryContract(t *testing.T, store domain.DeliveryRepository) {
 	}
 	if _, created, err := store.EnqueueEventSub(id, envelope, at); err != nil || created {
 		t.Fatalf("completed message was not deduplicated: created=%v err=%v", created, err)
+	}
+	if err := store.ForgetEventSub(id); err != nil {
+		t.Fatalf("release deduplication: %v", err)
+	}
+	if _, created, err := store.EnqueueEventSub(id, envelope, at); err != nil || !created {
+		t.Fatalf("released message cannot be enqueued: created=%v err=%v", created, err)
+	}
+}
+
+func TestChannelStateRepositoryContract(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		checkChannelStateContract(t, memory.NewDeliveryStore(), "test-channel")
+	})
+	t.Run("postgres", func(t *testing.T) {
+		store := openIntegrationStorage(t, "")
+		id := fmt.Sprintf("contract-channel-%d", time.Now().UnixNano())
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := store.pool.Exec(ctx, "DELETE FROM channel_notification_states WHERE channel_id = $1", id); err != nil {
+				t.Errorf("clean channel state: %v", err)
+			}
+		})
+		checkChannelStateContract(t, store, id)
+	})
+}
+
+func checkChannelStateContract(t *testing.T, store domain.DeliveryRepository, id string) {
+	t.Helper()
+	now := time.Now().UTC()
+	title, game, initialized, err := store.ChannelStateChanges(id, "title", "game")
+	if err != nil || title || game || !initialized {
+		t.Fatalf("initial channel state: title=%v game=%v initialized=%v err=%v", title, game, initialized, err)
+	}
+	if err := store.SaveChannelState(id, "title", "game", now); err != nil {
+		t.Fatalf("save channel state: %v", err)
+	}
+	title, game, initialized, err = store.ChannelStateChanges(id, "title", "new-game")
+	if err != nil || title || !game || initialized {
+		t.Fatalf("saved channel state: title=%v game=%v initialized=%v err=%v", title, game, initialized, err)
+	}
+	title, game, initialized, err = store.UpdateChannelState(id, "new-title", "game", now)
+	if err != nil || !title || game || initialized {
+		t.Fatalf("update channel state: title=%v game=%v initialized=%v err=%v", title, game, initialized, err)
+	}
+	title, game, initialized, err = store.ChannelStateChanges(id, "new-title", "game")
+	if err != nil || title || game || initialized {
+		t.Fatalf("updated channel state: title=%v game=%v initialized=%v err=%v", title, game, initialized, err)
 	}
 }
