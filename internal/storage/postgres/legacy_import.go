@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
@@ -69,7 +69,7 @@ func ImportLegacyState(ctx context.Context, storage *PostgresStorage, directory 
 }
 
 func importLegacyRegistrations(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var registrations map[string]Registration
+	var registrations map[string]domain.Registration
 	found, err := readLegacyJSON(path, &registrations)
 	if err != nil || !found {
 		return err
@@ -130,7 +130,7 @@ func importLegacyRegistrations(ctx context.Context, tx databaseExecutor, path st
 }
 
 func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *PostgresStorage, path string, report *LegacyImportReport) error {
-	var state AuthDiskState
+	var state domain.AuthDiskState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -226,7 +226,7 @@ func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *Postgre
 }
 
 func importLegacyDeliveries(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state DeliveryDiskState
+	var state domain.DeliveryDiskState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -329,7 +329,7 @@ func importLegacyDeliveries(ctx context.Context, tx databaseExecutor, path strin
 }
 
 func importLegacyAudit(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state AuditDiskState
+	var state domain.AuditDiskState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -362,13 +362,13 @@ func importLegacyAudit(ctx context.Context, tx databaseExecutor, path string, re
 }
 
 func importLegacySettings(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state SettingsSyncDiskState
+	var state domain.SettingsSyncDiskState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
 	}
 	for userID, userState := range state.Users {
-		snapshots := append([]SettingsSyncSnapshot(nil), userState.History...)
+		snapshots := append([]domain.SettingsSyncSnapshot(nil), userState.History...)
 		if userState.Current != nil {
 			snapshots = append(snapshots, *userState.Current)
 		}

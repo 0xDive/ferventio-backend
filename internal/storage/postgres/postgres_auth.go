@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 )
@@ -17,7 +17,7 @@ const AuthCredentialColumns = `
     access_nonce, access_ciphertext, refresh_nonce, refresh_ciphertext,
     access_expires_at, last_validated_at, updated_at`
 
-func (s *PostgresStorage) PutPending(state string, record PendingAuthRecord) error {
+func (s *PostgresStorage) PutPending(state string, record domain.PendingAuthRecord) error {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -39,8 +39,8 @@ func (s *PostgresStorage) PutPending(state string, record PendingAuthRecord) err
 	if err := tx.QueryRow(ctx, "SELECT count(*) FROM auth_pending").Scan(&count); err != nil {
 		return fmtDatabase("count pending auth", err)
 	}
-	if count >= MaxPendingAuthRecords {
-		return ErrAuthCapacity
+	if count >= domain.MaxPendingAuthRecords {
+		return domain.ErrAuthCapacity
 	}
 	_, err = tx.Exec(ctx, `
         INSERT INTO auth_pending (
@@ -55,25 +55,25 @@ func (s *PostgresStorage) PutPending(state string, record PendingAuthRecord) err
 	return commitDatabaseTx(ctx, tx, "pending auth")
 }
 
-func (s *PostgresStorage) GetPending(state string) (PendingAuthRecord, error) {
+func (s *PostgresStorage) GetPending(state string) (domain.PendingAuthRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	record, err := scanPendingAuth(s.pool.QueryRow(ctx, `
         SELECT installation_id, device_hash, app_callback_uri, created_at, expires_at
         FROM auth_pending WHERE state_hash = $1`, security.HashSecret(state)))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PendingAuthRecord{}, ErrAuthNotFound
+		return domain.PendingAuthRecord{}, domain.ErrAuthNotFound
 	}
 	if err != nil {
-		return PendingAuthRecord{}, fmtDatabase("get pending auth", err)
+		return domain.PendingAuthRecord{}, fmtDatabase("get pending auth", err)
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
-		return PendingAuthRecord{}, ErrAuthExpired
+		return domain.PendingAuthRecord{}, domain.ErrAuthExpired
 	}
 	return record, nil
 }
 
-func (s *PostgresStorage) ConsumePending(state string) (PendingAuthRecord, error) {
+func (s *PostgresStorage) ConsumePending(state string) (domain.PendingAuthRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	record, err := scanPendingAuth(s.pool.QueryRow(ctx, `
@@ -82,18 +82,18 @@ func (s *PostgresStorage) ConsumePending(state string) (PendingAuthRecord, error
 		security.HashSecret(state),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PendingAuthRecord{}, ErrAuthNotFound
+		return domain.PendingAuthRecord{}, domain.ErrAuthNotFound
 	}
 	if err != nil {
-		return PendingAuthRecord{}, fmtDatabase("consume pending auth", err)
+		return domain.PendingAuthRecord{}, fmtDatabase("consume pending auth", err)
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
-		return PendingAuthRecord{}, ErrAuthExpired
+		return domain.PendingAuthRecord{}, domain.ErrAuthExpired
 	}
 	return record, nil
 }
 
-func (s *PostgresStorage) PutHandoff(code string, record AuthHandoffRecord) error {
+func (s *PostgresStorage) PutHandoff(code string, record domain.AuthHandoffRecord) error {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -107,55 +107,55 @@ func (s *PostgresStorage) PutHandoff(code string, record AuthHandoffRecord) erro
 	return commitDatabaseTx(ctx, tx, "auth handoff")
 }
 
-func (s *PostgresStorage) ConsumeHandoff(code, installationID, deviceSecret, state string) (AuthHandoffRecord, error) {
+func (s *PostgresStorage) ConsumeHandoff(code, installationID, deviceSecret, state string) (domain.AuthHandoffRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return AuthHandoffRecord{}, fmtDatabase("begin consume handoff transaction", err)
+		return domain.AuthHandoffRecord{}, fmtDatabase("begin consume handoff transaction", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	record, err := scanAuthHandoff(tx.QueryRow(ctx, `
         SELECT credential_id, installation_id, device_hash, app_callback_uri, state_hash, created_at, expires_at
         FROM auth_handoffs WHERE code_hash = $1 FOR UPDATE`, security.HashSecret(code)))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AuthHandoffRecord{}, ErrAuthNotFound
+		return domain.AuthHandoffRecord{}, domain.ErrAuthNotFound
 	}
 	if err != nil {
-		return AuthHandoffRecord{}, fmtDatabase("load auth handoff", err)
+		return domain.AuthHandoffRecord{}, fmtDatabase("load auth handoff", err)
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
 		_, _ = tx.Exec(ctx, "DELETE FROM auth_handoffs WHERE code_hash = $1", security.HashSecret(code))
 		if err := tx.Commit(ctx); err != nil {
-			return AuthHandoffRecord{}, fmtDatabase("commit expired handoff delete", err)
+			return domain.AuthHandoffRecord{}, fmtDatabase("commit expired handoff delete", err)
 		}
-		return AuthHandoffRecord{}, ErrAuthExpired
+		return domain.AuthHandoffRecord{}, domain.ErrAuthExpired
 	}
 	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
-		return AuthHandoffRecord{}, ErrAuthDeviceMismatch
+		return domain.AuthHandoffRecord{}, domain.ErrAuthDeviceMismatch
 	}
 	if !security.EqualHash(record.StateHash, security.HashSecret(state)) {
-		return AuthHandoffRecord{}, ErrAuthStateMismatch
+		return domain.AuthHandoffRecord{}, domain.ErrAuthStateMismatch
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM auth_handoffs WHERE code_hash = $1", security.HashSecret(code)); err != nil {
-		return AuthHandoffRecord{}, fmtDatabase("delete consumed handoff", err)
+		return domain.AuthHandoffRecord{}, fmtDatabase("delete consumed handoff", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return AuthHandoffRecord{}, fmtDatabase("commit consumed handoff", err)
+		return domain.AuthHandoffRecord{}, fmtDatabase("commit consumed handoff", err)
 	}
 	return record, nil
 }
 
-func (s *PostgresStorage) PutCredential(credential AuthCredential) error {
+func (s *PostgresStorage) PutCredential(credential domain.AuthCredential) error {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	return s.putCredential(ctx, s.pool, credential)
 }
 
 func (s *PostgresStorage) PutCredentialAndHandoff(
-	credential AuthCredential,
+	credential domain.AuthCredential,
 	code string,
-	record AuthHandoffRecord,
+	record domain.AuthHandoffRecord,
 ) error {
 	if credential.ID == "" || record.CredentialID != credential.ID {
 		return errors.New("credential and handoff do not match")
@@ -176,7 +176,7 @@ func (s *PostgresStorage) PutCredentialAndHandoff(
 	return commitDatabaseTx(ctx, tx, "credential and handoff")
 }
 
-func (s *PostgresStorage) putCredential(ctx context.Context, query databaseExecutor, credential AuthCredential) error {
+func (s *PostgresStorage) putCredential(ctx context.Context, query databaseExecutor, credential domain.AuthCredential) error {
 	access, err := security.Seal(s.aead, credential.ID+":access", credential.AccessToken)
 	if err != nil {
 		return err
@@ -218,7 +218,7 @@ func (s *PostgresStorage) putHandoffTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	code string,
-	record AuthHandoffRecord,
+	record domain.AuthHandoffRecord,
 ) error {
 	now := time.Now().UTC()
 	if _, err := tx.Exec(ctx, "DELETE FROM auth_handoffs WHERE expires_at < $1", now); err != nil {
@@ -234,8 +234,8 @@ func (s *PostgresStorage) putHandoffTx(
 	if err := tx.QueryRow(ctx, "SELECT count(*) FROM auth_handoffs").Scan(&count); err != nil {
 		return fmtDatabase("count auth handoffs", err)
 	}
-	if count >= MaxAuthHandoffs {
-		return ErrAuthCapacity
+	if count >= domain.MaxAuthHandoffs {
+		return domain.ErrAuthCapacity
 	}
 	_, err := tx.Exec(ctx, `
         INSERT INTO auth_handoffs (
@@ -251,7 +251,7 @@ func (s *PostgresStorage) putHandoffTx(
 	return nil
 }
 
-func (s *PostgresStorage) GetCredential(id string) (AuthCredential, error) {
+func (s *PostgresStorage) GetCredential(id string) (domain.AuthCredential, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	return s.scanCredential(s.pool.QueryRow(ctx,
@@ -259,7 +259,7 @@ func (s *PostgresStorage) GetCredential(id string) (AuthCredential, error) {
 	))
 }
 
-func (s *PostgresStorage) CredentialForInstallation(installationID, deviceSecret string) (AuthCredential, error) {
+func (s *PostgresStorage) CredentialForInstallation(installationID, deviceSecret string) (domain.AuthCredential, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	credential, err := s.scanCredential(s.pool.QueryRow(ctx, `
@@ -272,7 +272,7 @@ func (s *PostgresStorage) CredentialForInstallation(installationID, deviceSecret
         ORDER BY session.expires_at DESC
         LIMIT 1`, installationID, security.HashSecret(deviceSecret), time.Now().UTC()))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AuthCredential{}, ErrAuthNotFound
+		return domain.AuthCredential{}, domain.ErrAuthNotFound
 	}
 	return credential, err
 }
@@ -297,7 +297,7 @@ func (s *PostgresStorage) CreateSession(
 		return "", time.Time{}, fmtDatabase("check auth credential", err)
 	}
 	if !exists {
-		return "", time.Time{}, ErrAuthNotFound
+		return "", time.Time{}, domain.ErrAuthNotFound
 	}
 	now := time.Now().UTC()
 	expectedDeviceHash := security.HashSecret(deviceSecret)
@@ -311,7 +311,7 @@ func (s *PostgresStorage) CreateSession(
 	).Scan(&existingDeviceHash)
 	switch {
 	case err == nil && !security.EqualHash(existingDeviceHash, expectedDeviceHash):
-		return "", time.Time{}, ErrAuthDeviceMismatch
+		return "", time.Time{}, domain.ErrAuthDeviceMismatch
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return "", time.Time{}, fmtDatabase("load existing installation session", err)
 	}
@@ -325,8 +325,8 @@ func (s *PostgresStorage) CreateSession(
 	if err := tx.QueryRow(ctx, "SELECT count(*) FROM auth_sessions").Scan(&count); err != nil {
 		return "", time.Time{}, fmtDatabase("count auth sessions", err)
 	}
-	if count >= MaxAuthSessions {
-		return "", time.Time{}, ErrAuthCapacity
+	if count >= domain.MaxAuthSessions {
+		return "", time.Time{}, domain.ErrAuthCapacity
 	}
 	token, err := security.RandomToken("fsv1_", 32)
 	if err != nil {
@@ -356,12 +356,12 @@ func (s *PostgresStorage) ResolveSession(
 	installationID,
 	deviceSecret string,
 	renewTTL time.Duration,
-) (AuthSessionRecord, error) {
+) (domain.AuthSessionRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return AuthSessionRecord{}, fmtDatabase("begin resolve auth session", err)
+		return domain.AuthSessionRecord{}, fmtDatabase("begin resolve auth session", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	tokenHash := security.HashSecret(token)
@@ -369,26 +369,26 @@ func (s *PostgresStorage) ResolveSession(
         SELECT credential_id, installation_id, device_hash, created_at, expires_at
         FROM auth_sessions WHERE token_hash = $1 FOR UPDATE`, tokenHash))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AuthSessionRecord{}, ErrAuthNotFound
+		return domain.AuthSessionRecord{}, domain.ErrAuthNotFound
 	}
 	if err != nil {
-		return AuthSessionRecord{}, fmtDatabase("load auth session", err)
+		return domain.AuthSessionRecord{}, fmtDatabase("load auth session", err)
 	}
 	now := time.Now().UTC()
 	if now.After(record.ExpiresAt) {
 		if _, err := tx.Exec(ctx, "DELETE FROM auth_sessions WHERE token_hash = $1", tokenHash); err != nil {
-			return AuthSessionRecord{}, fmtDatabase("delete expired auth session", err)
+			return domain.AuthSessionRecord{}, fmtDatabase("delete expired auth session", err)
 		}
 		if err := deleteCredentialIfUnusedTx(ctx, tx, record.CredentialID); err != nil {
-			return AuthSessionRecord{}, err
+			return domain.AuthSessionRecord{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return AuthSessionRecord{}, fmtDatabase("commit expired auth session", err)
+			return domain.AuthSessionRecord{}, fmtDatabase("commit expired auth session", err)
 		}
-		return AuthSessionRecord{}, ErrAuthExpired
+		return domain.AuthSessionRecord{}, domain.ErrAuthExpired
 	}
 	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
-		return AuthSessionRecord{}, ErrAuthDeviceMismatch
+		return domain.AuthSessionRecord{}, domain.ErrAuthDeviceMismatch
 	}
 	if renewTTL > 0 && record.ExpiresAt.Before(now.Add(renewTTL/2)) {
 		record.ExpiresAt = now.Add(renewTTL)
@@ -396,11 +396,11 @@ func (s *PostgresStorage) ResolveSession(
 			"UPDATE auth_sessions SET expires_at = $1 WHERE token_hash = $2",
 			record.ExpiresAt, tokenHash,
 		); err != nil {
-			return AuthSessionRecord{}, fmtDatabase("renew auth session", err)
+			return domain.AuthSessionRecord{}, fmtDatabase("renew auth session", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return AuthSessionRecord{}, fmtDatabase("commit resolved auth session", err)
+		return domain.AuthSessionRecord{}, fmtDatabase("commit resolved auth session", err)
 	}
 	return record, nil
 }
@@ -417,16 +417,16 @@ func (s *PostgresStorage) SessionAccount(token, installationID, deviceSecret str
         WHERE session.token_hash = $1`, security.HashSecret(token),
 	).Scan(&userID, &storedInstallationID, &deviceHash, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, ErrAuthNotFound
+		return "", false, domain.ErrAuthNotFound
 	}
 	if err != nil {
 		return "", false, fmtDatabase("resolve session account", err)
 	}
 	if storedInstallationID != installationID || !security.EqualHash(deviceHash, security.HashSecret(deviceSecret)) {
-		return "", false, ErrAuthDeviceMismatch
+		return "", false, domain.ErrAuthDeviceMismatch
 	}
 	if strings.TrimSpace(userID) == "" {
-		return "", false, ErrAuthNotFound
+		return "", false, domain.ErrAuthNotFound
 	}
 	return userID, time.Now().UTC().After(expiresAt), nil
 }
@@ -444,13 +444,13 @@ func (s *PostgresStorage) DeleteSession(token, installationID, deviceSecret stri
         SELECT credential_id, installation_id, device_hash, created_at, expires_at
         FROM auth_sessions WHERE token_hash = $1 FOR UPDATE`, tokenHash))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrAuthNotFound
+		return domain.ErrAuthNotFound
 	}
 	if err != nil {
 		return fmtDatabase("load auth session for delete", err)
 	}
 	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
-		return ErrAuthDeviceMismatch
+		return domain.ErrAuthDeviceMismatch
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM auth_sessions WHERE token_hash = $1", tokenHash); err != nil {
 		return fmtDatabase("delete auth session", err)
@@ -490,9 +490,9 @@ func (s *PostgresStorage) InstallationBinding(installationID, deviceSecret strin
 		return false, fmtDatabase("iterate installation auth binding", err)
 	}
 	if found {
-		return false, ErrAuthDeviceMismatch
+		return false, domain.ErrAuthDeviceMismatch
 	}
-	return false, ErrAuthNotFound
+	return false, domain.ErrAuthNotFound
 }
 
 func (s *PostgresStorage) RevokeInstallation(installationID, deviceSecret string) (int, error) {
@@ -525,7 +525,7 @@ func (s *PostgresStorage) RevokeInstallation(installationID, deviceSecret string
 		}
 		if !security.EqualHash(deviceHash, expected) {
 			rows.Close()
-			return 0, ErrAuthDeviceMismatch
+			return 0, domain.ErrAuthDeviceMismatch
 		}
 	}
 	rows.Close()
@@ -558,34 +558,34 @@ func (s *PostgresStorage) RevokeInstallation(installationID, deviceSecret string
 	return removedSessions, nil
 }
 
-func (s *PostgresStorage) AccountRevocationTargets(userID string) (AccountRevocationTargets, error) {
+func (s *PostgresStorage) domain.AccountRevocationTargets(userID string) (domain.AccountRevocationTargets, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
-		return AccountRevocationTargets{}, ErrAuthNotFound
+		return domain.AccountRevocationTargets{}, domain.ErrAuthNotFound
 	}
 	rows, err := s.pool.Query(ctx,
 		"SELECT "+AuthCredentialColumns+" FROM auth_credentials WHERE user_id = $1 ORDER BY id",
 		userID,
 	)
 	if err != nil {
-		return AccountRevocationTargets{}, fmtDatabase("load account credentials", err)
+		return domain.AccountRevocationTargets{}, fmtDatabase("load account credentials", err)
 	}
-	credentials := make([]AuthCredential, 0)
+	credentials := make([]domain.AuthCredential, 0)
 	credentialIDs := make([]string, 0)
 	for rows.Next() {
 		credential, err := s.scanCredential(rows)
 		if err != nil {
 			rows.Close()
-			return AccountRevocationTargets{}, err
+			return domain.AccountRevocationTargets{}, err
 		}
 		credentials = append(credentials, credential)
 		credentialIDs = append(credentialIDs, credential.ID)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return AccountRevocationTargets{}, fmtDatabase("iterate account credentials", err)
+		return domain.AccountRevocationTargets{}, fmtDatabase("iterate account credentials", err)
 	}
 	installations := make([]string, 0)
 	if len(credentialIDs) > 0 {
@@ -595,37 +595,37 @@ func (s *PostgresStorage) AccountRevocationTargets(userID string) (AccountRevoca
             WHERE credential_id = ANY($1::text[])
             ORDER BY installation_id`, credentialIDs)
 		if err != nil {
-			return AccountRevocationTargets{}, fmtDatabase("load account installations", err)
+			return domain.AccountRevocationTargets{}, fmtDatabase("load account installations", err)
 		}
 		for installationRows.Next() {
 			var installationID string
 			if err := installationRows.Scan(&installationID); err != nil {
 				installationRows.Close()
-				return AccountRevocationTargets{}, fmtDatabase("scan account installation", err)
+				return domain.AccountRevocationTargets{}, fmtDatabase("scan account installation", err)
 			}
 			installations = append(installations, installationID)
 		}
 		installationRows.Close()
 		if err := installationRows.Err(); err != nil {
-			return AccountRevocationTargets{}, fmtDatabase("iterate account installations", err)
+			return domain.AccountRevocationTargets{}, fmtDatabase("iterate account installations", err)
 		}
 	}
-	return AccountRevocationTargets{InstallationIDs: installations, Credentials: credentials}, nil
+	return domain.AccountRevocationTargets{InstallationIDs: installations, Credentials: credentials}, nil
 }
 
 func (s *PostgresStorage) RevokeAccount(
 	userID string,
 	extraInstallationIDs []string,
-) (AccountRevocationResult, error) {
+) (domain.AccountRevocationResult, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
-		return AccountRevocationResult{}, ErrAuthNotFound
+		return domain.AccountRevocationResult{}, domain.ErrAuthNotFound
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return AccountRevocationResult{}, fmtDatabase("begin account revocation", err)
+		return domain.AccountRevocationResult{}, fmtDatabase("begin account revocation", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -633,20 +633,20 @@ func (s *PostgresStorage) RevokeAccount(
 		"SELECT id FROM auth_credentials WHERE user_id = $1 FOR UPDATE", userID,
 	)
 	if err != nil {
-		return AccountRevocationResult{}, fmtDatabase("lock account credentials", err)
+		return domain.AccountRevocationResult{}, fmtDatabase("lock account credentials", err)
 	}
 	credentialIDs := make([]string, 0)
 	for credentialRows.Next() {
 		var id string
 		if err := credentialRows.Scan(&id); err != nil {
 			credentialRows.Close()
-			return AccountRevocationResult{}, fmtDatabase("scan account credential id", err)
+			return domain.AccountRevocationResult{}, fmtDatabase("scan account credential id", err)
 		}
 		credentialIDs = append(credentialIDs, id)
 	}
 	credentialRows.Close()
 	if err := credentialRows.Err(); err != nil {
-		return AccountRevocationResult{}, fmtDatabase("iterate account credential ids", err)
+		return domain.AccountRevocationResult{}, fmtDatabase("iterate account credential ids", err)
 	}
 
 	installations := compactStrings(extraInstallationIDs)
@@ -656,31 +656,31 @@ func (s *PostgresStorage) RevokeAccount(
 			credentialIDs,
 		)
 		if err != nil {
-			return AccountRevocationResult{}, fmtDatabase("load account session installations", err)
+			return domain.AccountRevocationResult{}, fmtDatabase("load account session installations", err)
 		}
 		for rows.Next() {
 			var installationID string
 			if err := rows.Scan(&installationID); err != nil {
 				rows.Close()
-				return AccountRevocationResult{}, fmtDatabase("scan account session installation", err)
+				return domain.AccountRevocationResult{}, fmtDatabase("scan account session installation", err)
 			}
 			installations = append(installations, installationID)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return AccountRevocationResult{}, fmtDatabase("iterate account session installations", err)
+			return domain.AccountRevocationResult{}, fmtDatabase("iterate account session installations", err)
 		}
 	}
 	installations = compactStrings(installations)
 
-	result := AccountRevocationResult{}
+	result := domain.AccountRevocationResult{}
 	if len(credentialIDs) > 0 {
 		if err := tx.QueryRow(ctx, `
             WITH deleted AS (
                 DELETE FROM auth_sessions WHERE credential_id = ANY($1::text[]) RETURNING 1
             ) SELECT count(*) FROM deleted`, credentialIDs,
 		).Scan(&result.RemovedSessions); err != nil {
-			return AccountRevocationResult{}, fmtDatabase("delete account sessions", err)
+			return domain.AccountRevocationResult{}, fmtDatabase("delete account sessions", err)
 		}
 	}
 	if len(credentialIDs) > 0 || len(installations) > 0 {
@@ -688,14 +688,14 @@ func (s *PostgresStorage) RevokeAccount(
             DELETE FROM auth_handoffs
             WHERE credential_id = ANY($1::text[])
                OR installation_id = ANY($2::text[])`, credentialIDs, installations); err != nil {
-			return AccountRevocationResult{}, fmtDatabase("delete account handoffs", err)
+			return domain.AccountRevocationResult{}, fmtDatabase("delete account handoffs", err)
 		}
 	}
 	if len(installations) > 0 {
 		if _, err := tx.Exec(ctx,
 			"DELETE FROM auth_pending WHERE installation_id = ANY($1::text[])", installations,
 		); err != nil {
-			return AccountRevocationResult{}, fmtDatabase("delete account pending auth", err)
+			return domain.AccountRevocationResult{}, fmtDatabase("delete account pending auth", err)
 		}
 	}
 	if err := tx.QueryRow(ctx, `
@@ -703,13 +703,13 @@ func (s *PostgresStorage) RevokeAccount(
             DELETE FROM auth_credentials WHERE user_id = $1 RETURNING 1
         ) SELECT count(*) FROM deleted`, userID,
 	).Scan(&result.RemovedCredentials); err != nil {
-		return AccountRevocationResult{}, fmtDatabase("delete account credentials", err)
+		return domain.AccountRevocationResult{}, fmtDatabase("delete account credentials", err)
 	}
 	if err := deleteOrphanCredentials(ctx, tx); err != nil {
-		return AccountRevocationResult{}, err
+		return domain.AccountRevocationResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return AccountRevocationResult{}, fmtDatabase("commit account revocation", err)
+		return domain.AccountRevocationResult{}, fmtDatabase("commit account revocation", err)
 	}
 	return result, nil
 }
@@ -720,8 +720,8 @@ func (s *PostgresStorage) DeleteCredentialIfUnused(credentialID string) error {
 	return deleteCredentialIfUnusedTx(ctx, s.pool, credentialID)
 }
 
-func (s *PostgresStorage) scanCredential(scanner databaseScanner) (AuthCredential, error) {
-	var record AuthCredentialRecord
+func (s *PostgresStorage) scanCredential(scanner databaseScanner) (domain.AuthCredential, error) {
+	var record domain.AuthCredentialRecord
 	err := scanner.Scan(
 		&record.ID,
 		&record.ClientID,
@@ -737,20 +737,20 @@ func (s *PostgresStorage) scanCredential(scanner databaseScanner) (AuthCredentia
 		&record.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AuthCredential{}, ErrAuthNotFound
+		return domain.AuthCredential{}, domain.ErrAuthNotFound
 	}
 	if err != nil {
-		return AuthCredential{}, fmtDatabase("scan auth credential", err)
+		return domain.AuthCredential{}, fmtDatabase("scan auth credential", err)
 	}
 	access, err := security.Open(s.aead, record.ID+":access", record.AccessToken)
 	if err != nil {
-		return AuthCredential{}, err
+		return domain.AuthCredential{}, err
 	}
 	refresh, err := security.Open(s.aead, record.ID+":refresh", record.RefreshToken)
 	if err != nil {
-		return AuthCredential{}, err
+		return domain.AuthCredential{}, err
 	}
-	return AuthCredential{
+	return domain.AuthCredential{
 		ID:              record.ID,
 		ClientID:        record.ClientID,
 		UserID:          record.UserID,
@@ -764,8 +764,8 @@ func (s *PostgresStorage) scanCredential(scanner databaseScanner) (AuthCredentia
 	}, nil
 }
 
-func scanPendingAuth(scanner databaseScanner) (PendingAuthRecord, error) {
-	var record PendingAuthRecord
+func scanPendingAuth(scanner databaseScanner) (domain.PendingAuthRecord, error) {
+	var record domain.PendingAuthRecord
 	err := scanner.Scan(
 		&record.InstallationID,
 		&record.DeviceHash,
@@ -776,8 +776,8 @@ func scanPendingAuth(scanner databaseScanner) (PendingAuthRecord, error) {
 	return record, err
 }
 
-func scanAuthHandoff(scanner databaseScanner) (AuthHandoffRecord, error) {
-	var record AuthHandoffRecord
+func scanAuthHandoff(scanner databaseScanner) (domain.AuthHandoffRecord, error) {
+	var record domain.AuthHandoffRecord
 	err := scanner.Scan(
 		&record.CredentialID,
 		&record.InstallationID,
@@ -790,8 +790,8 @@ func scanAuthHandoff(scanner databaseScanner) (AuthHandoffRecord, error) {
 	return record, err
 }
 
-func scanAuthSession(scanner databaseScanner) (AuthSessionRecord, error) {
-	var record AuthSessionRecord
+func scanAuthSession(scanner databaseScanner) (domain.AuthSessionRecord, error) {
+	var record domain.AuthSessionRecord
 	err := scanner.Scan(
 		&record.CredentialID,
 		&record.InstallationID,
@@ -853,6 +853,6 @@ func commitDatabaseTx(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // Keep deterministic ordering for callers that compare snapshots in tests.
-func sortCredentials(credentials []AuthCredential) {
+func sortCredentials(credentials []domain.AuthCredential) {
 	sort.Slice(credentials, func(i, j int) bool { return credentials[i].ID < credentials[j].ID })
 }

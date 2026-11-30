@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 )
@@ -19,9 +19,9 @@ const registrationColumns = `
     channel_ids, moderator_channel_ids, notification_rules, notification_channel_rules,
     notification_channel_muted_until_epoch_millis, highlight_phrases, selected_user_logins, updated_at`
 
-func (s *PostgresStorage) Upsert(registration Registration) error {
+func (s *PostgresStorage) Upsert(registration domain.Registration) error {
 	if strings.TrimSpace(registration.InstallationID) == "" || registration.DeviceSecret == "" {
-		return ErrDeviceSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	}
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
@@ -38,7 +38,7 @@ func (s *PostgresStorage) Upsert(registration Registration) error {
 	).Scan(&existingHash)
 	switch {
 	case err == nil && !security.EqualHash(existingHash, security.HashSecret(registration.DeviceSecret)):
-		return ErrDeviceSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return fmtDatabase("load registration for upsert", err)
 	}
@@ -108,7 +108,7 @@ func (s *PostgresStorage) Upsert(registration Registration) error {
 	return nil
 }
 
-func (s *PostgresStorage) List() []Registration {
+func (s *PostgresStorage) List() []domain.Registration {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	rows, err := s.pool.Query(ctx, "SELECT "+registrationColumns+" FROM push_registrations ORDER BY installation_id")
@@ -117,7 +117,7 @@ func (s *PostgresStorage) List() []Registration {
 		return nil
 	}
 	defer rows.Close()
-	result := make([]Registration, 0)
+	result := make([]domain.Registration, 0)
 	for rows.Next() {
 		registration, err := scanRegistration(rows)
 		if err != nil {
@@ -133,7 +133,7 @@ func (s *PostgresStorage) List() []Registration {
 	return result
 }
 
-func (s *PostgresStorage) Get(installationID string) (Registration, error) {
+func (s *PostgresStorage) Get(installationID string) (domain.Registration, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	registration, err := scanRegistration(s.pool.QueryRow(ctx,
@@ -141,15 +141,15 @@ func (s *PostgresStorage) Get(installationID string) (Registration, error) {
 		installationID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Registration{}, ErrRegistrationNotFound
+		return domain.Registration{}, domain.ErrRegistrationNotFound
 	}
 	if err != nil {
-		return Registration{}, fmtDatabase("get registration", err)
+		return domain.Registration{}, fmtDatabase("get registration", err)
 	}
 	return publicRegistration(registration), nil
 }
 
-func (s *PostgresStorage) Authenticate(installationID, deviceSecret string) (Registration, error) {
+func (s *PostgresStorage) Authenticate(installationID, deviceSecret string) (domain.Registration, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	registration, err := scanRegistration(s.pool.QueryRow(ctx,
@@ -157,13 +157,13 @@ func (s *PostgresStorage) Authenticate(installationID, deviceSecret string) (Reg
 		installationID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Registration{}, ErrRegistrationNotFound
+		return domain.Registration{}, domain.ErrRegistrationNotFound
 	}
 	if err != nil {
-		return Registration{}, fmtDatabase("authenticate registration", err)
+		return domain.Registration{}, fmtDatabase("authenticate registration", err)
 	}
 	if !security.EqualHash(registration.DeviceSecretHash, security.HashSecret(deviceSecret)) {
-		return Registration{}, ErrDeviceSecretMismatch
+		return domain.Registration{}, domain.ErrDeviceSecretMismatch
 	}
 	return publicRegistration(registration), nil
 }
@@ -177,13 +177,13 @@ func (s *PostgresStorage) Delete(installationID, deviceSecret string) error {
 		installationID,
 	).Scan(&secretHash)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	if err != nil {
 		return fmtDatabase("load registration for delete", err)
 	}
 	if !security.EqualHash(secretHash, security.HashSecret(deviceSecret)) {
-		return ErrDeviceSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	}
 	tag, err := s.pool.Exec(ctx,
 		"DELETE FROM push_registrations WHERE installation_id = $1 AND device_secret_hash = $2",
@@ -193,7 +193,7 @@ func (s *PostgresStorage) Delete(installationID, deviceSecret string) error {
 		return fmtDatabase("delete registration", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -231,8 +231,8 @@ type registrationScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanRegistration(scanner registrationScanner) (Registration, error) {
-	var registration Registration
+func scanRegistration(scanner registrationScanner) (domain.Registration, error) {
+	var registration domain.Registration
 	var notificationChannelRules []byte
 	var notificationChannelMutedUntilEpochMillis []byte
 	err := scanner.Scan(
@@ -262,7 +262,7 @@ func scanRegistration(scanner registrationScanner) (Registration, error) {
 	}
 	if len(notificationChannelRules) > 0 {
 		if err := json.Unmarshal(notificationChannelRules, &registration.NotificationChannelRules); err != nil {
-			return Registration{}, fmt.Errorf("decode notification channel rules: %w", err)
+			return domain.Registration{}, fmt.Errorf("decode notification channel rules: %w", err)
 		}
 	}
 	if len(notificationChannelMutedUntilEpochMillis) > 0 {
@@ -270,13 +270,13 @@ func scanRegistration(scanner registrationScanner) (Registration, error) {
 			notificationChannelMutedUntilEpochMillis,
 			&registration.NotificationChannelMutedUntilEpochMillis,
 		); err != nil {
-			return Registration{}, fmt.Errorf("decode notification channel mutes: %w", err)
+			return domain.Registration{}, fmt.Errorf("decode notification channel mutes: %w", err)
 		}
 	}
 	return registration, nil
 }
 
-func publicRegistration(registration Registration) Registration {
+func publicRegistration(registration domain.Registration) domain.Registration {
 	registration.DeviceSecret = ""
 	registration.DeviceSecretHash = ""
 	registration.ChannelIDs = append([]string(nil), registration.ChannelIDs...)

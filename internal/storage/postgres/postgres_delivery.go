@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	. "github.com/0xDive/ferventio-backend/internal/domain"
 	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -25,13 +25,13 @@ const eventSubInboxColumns = `
 	subscription_status, subscription_condition, event_payload,
 	status, attempt_count, available_at, expires_at, received_at, last_attempt_at, last_error`
 
-func (s *PostgresStorage) Enqueue(record DeliveryRecord) (DeliveryRecord, bool, error) {
+func (s *PostgresStorage) Enqueue(record domain.DeliveryRecord) (domain.DeliveryRecord, bool, error) {
 	now := time.Now().UTC()
 	if strings.TrimSpace(record.ID) == "" || strings.TrimSpace(record.EventID) == "" || strings.TrimSpace(record.InstallationID) == "" {
-		return DeliveryRecord{}, false, errors.New("delivery id, event id, and installation id are required")
+		return domain.DeliveryRecord{}, false, errors.New("delivery id, event id, and installation id are required")
 	}
 	if record.Status == "" {
-		record.Status = DeliveryStatusPending
+		record.Status = domain.DeliveryStatusPending
 	}
 	if record.CreatedAt.IsZero() {
 		record.CreatedAt = now
@@ -46,18 +46,18 @@ func (s *PostgresStorage) Enqueue(record DeliveryRecord) (DeliveryRecord, bool, 
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return DeliveryRecord{}, false, fmtDatabase("begin enqueue delivery", err)
+		return domain.DeliveryRecord{}, false, fmtDatabase("begin enqueue delivery", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := cleanupDeliveriesTx(ctx, tx, now); err != nil {
-		return DeliveryRecord{}, false, err
+		return domain.DeliveryRecord{}, false, err
 	}
 	var count int
 	if err := tx.QueryRow(ctx, "SELECT count(*) FROM deliveries").Scan(&count); err != nil {
-		return DeliveryRecord{}, false, fmtDatabase("count deliveries", err)
+		return domain.DeliveryRecord{}, false, fmtDatabase("count deliveries", err)
 	}
-	if count >= MaxDeliveryRecords {
-		return DeliveryRecord{}, false, errors.New("delivery queue is full")
+	if count >= domain.MaxDeliveryRecords {
+		return domain.DeliveryRecord{}, false, errors.New("delivery queue is full")
 	}
 	inserted, err := scanDelivery(tx.QueryRow(ctx, `
 		INSERT INTO deliveries (`+deliveryColumns+`)
@@ -77,23 +77,23 @@ func (s *PostgresStorage) Enqueue(record DeliveryRecord) (DeliveryRecord, bool, 
 			record.InstallationID, record.EventID,
 		))
 		if loadErr != nil {
-			return DeliveryRecord{}, false, fmtDatabase("load duplicate delivery", loadErr)
+			return domain.DeliveryRecord{}, false, fmtDatabase("load duplicate delivery", loadErr)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return DeliveryRecord{}, false, fmtDatabase("commit duplicate delivery lookup", err)
+			return domain.DeliveryRecord{}, false, fmtDatabase("commit duplicate delivery lookup", err)
 		}
 		return existing, false, nil
 	}
 	if err != nil {
-		return DeliveryRecord{}, false, fmtDatabase("insert delivery", err)
+		return domain.DeliveryRecord{}, false, fmtDatabase("insert delivery", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return DeliveryRecord{}, false, fmtDatabase("commit delivery", err)
+		return domain.DeliveryRecord{}, false, fmtDatabase("commit delivery", err)
 	}
 	return inserted, true, nil
 }
 
-func (s *PostgresStorage) ListDeliveries(limit int) []DeliveryRecord {
+func (s *PostgresStorage) ListDeliveries(limit int) []domain.DeliveryRecord {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -105,7 +105,7 @@ func (s *PostgresStorage) ListDeliveries(limit int) []DeliveryRecord {
 		return nil
 	}
 	defer rows.Close()
-	result := make([]DeliveryRecord, 0, limit)
+	result := make([]domain.DeliveryRecord, 0, limit)
 	for rows.Next() {
 		record, err := scanDelivery(rows)
 		if err != nil {
@@ -121,7 +121,7 @@ func (s *PostgresStorage) ListDeliveries(limit int) []DeliveryRecord {
 	return result
 }
 
-func (s *PostgresStorage) PendingForInstallation(installationID string, limit int, now time.Time) []DeliveryRecord {
+func (s *PostgresStorage) PendingForInstallation(installationID string, limit int, now time.Time) []domain.DeliveryRecord {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 100, 1_000)
@@ -137,7 +137,7 @@ func (s *PostgresStorage) PendingForInstallation(installationID string, limit in
 		return nil
 	}
 	defer rows.Close()
-	result := make([]DeliveryRecord, 0, limit)
+	result := make([]domain.DeliveryRecord, 0, limit)
 	for rows.Next() {
 		record, err := scanDelivery(rows)
 		if err != nil {
@@ -166,7 +166,7 @@ func (s *PostgresStorage) MarkSent(id string, sentAt time.Time) error {
 		return fmtDatabase("mark delivery sent", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -192,7 +192,7 @@ func (s *PostgresStorage) MarkFailed(id string, failure error, failedAt time.Tim
 		return fmtDatabase("mark delivery failed", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -211,7 +211,7 @@ func (s *PostgresStorage) AckThrough(installationID, eventID string, ackedAt tim
 		return fmtDatabase("ack deliveries through event", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -226,7 +226,7 @@ func (s *PostgresStorage) Ack(installationID, eventID string, ackedAt time.Time)
 		return fmtDatabase("ack delivery", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -241,38 +241,38 @@ func (s *PostgresStorage) DeleteForInstallation(installationID string) (int, err
 	return int(command.RowsAffected()), nil
 }
 
-func (s *PostgresStorage) EnqueueEventSub(messageID string, envelope EventSubEnvelope, now time.Time) (EventSubInboxRecord, bool, error) {
+func (s *PostgresStorage) EnqueueEventSub(messageID string, envelope domain.EventSubEnvelope, now time.Time) (domain.EventSubInboxRecord, bool, error) {
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
-		return EventSubInboxRecord{}, false, errors.New("EventSub message id is required")
+		return domain.EventSubInboxRecord{}, false, errors.New("EventSub message id is required")
 	}
 	condition, err := json.Marshal(envelope.Subscription.Condition)
 	if err != nil {
-		return EventSubInboxRecord{}, false, err
+		return domain.EventSubInboxRecord{}, false, err
 	}
 	event, err := json.Marshal(envelope.Event)
 	if err != nil {
-		return EventSubInboxRecord{}, false, err
+		return domain.EventSubInboxRecord{}, false, err
 	}
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return EventSubInboxRecord{}, false, fmtDatabase("begin enqueue EventSub", err)
+		return domain.EventSubInboxRecord{}, false, fmtDatabase("begin enqueue EventSub", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, "DELETE FROM eventsub_seen WHERE seen_at < $1", now.Add(-24*time.Hour)); err != nil {
-		return EventSubInboxRecord{}, false, fmtDatabase("clean EventSub deduplication records", err)
+		return domain.EventSubInboxRecord{}, false, fmtDatabase("clean EventSub deduplication records", err)
 	}
 	var seen bool
 	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM eventsub_seen WHERE message_id = $1)", messageID).Scan(&seen); err != nil {
-		return EventSubInboxRecord{}, false, fmtDatabase("check EventSub deduplication record", err)
+		return domain.EventSubInboxRecord{}, false, fmtDatabase("check EventSub deduplication record", err)
 	}
 	if seen {
 		if err := tx.Commit(ctx); err != nil {
-			return EventSubInboxRecord{}, false, fmtDatabase("commit EventSub seen lookup", err)
+			return domain.EventSubInboxRecord{}, false, fmtDatabase("commit EventSub seen lookup", err)
 		}
-		return EventSubInboxRecord{}, false, nil
+		return domain.EventSubInboxRecord{}, false, nil
 	}
 	record, err := scanEventSubInbox(tx.QueryRow(ctx, `
 		INSERT INTO eventsub_inbox (
@@ -291,31 +291,31 @@ func (s *PostgresStorage) EnqueueEventSub(messageID string, envelope EventSubEnv
 			"SELECT "+eventSubInboxColumns+" FROM eventsub_inbox WHERE message_id = $1", messageID,
 		))
 		if loadErr != nil {
-			return EventSubInboxRecord{}, false, fmtDatabase("load duplicate EventSub inbox record", loadErr)
+			return domain.EventSubInboxRecord{}, false, fmtDatabase("load duplicate EventSub inbox record", loadErr)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return EventSubInboxRecord{}, false, fmtDatabase("commit duplicate EventSub lookup", err)
+			return domain.EventSubInboxRecord{}, false, fmtDatabase("commit duplicate EventSub lookup", err)
 		}
 		return existing, false, nil
 	}
 	if err != nil {
-		return EventSubInboxRecord{}, false, fmtDatabase("insert EventSub inbox record", err)
+		return domain.EventSubInboxRecord{}, false, fmtDatabase("insert EventSub inbox record", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return EventSubInboxRecord{}, false, fmtDatabase("commit EventSub inbox record", err)
+		return domain.EventSubInboxRecord{}, false, fmtDatabase("commit EventSub inbox record", err)
 	}
 	return record, true, nil
 }
 
-func (s *PostgresStorage) PendingEventSub(limit int, now time.Time) []EventSubInboxRecord {
+func (s *PostgresStorage) PendingEventSub(limit int, now time.Time) []domain.EventSubInboxRecord {
 	return s.listEventSubInbox(`status = 'pending' AND available_at <= $1 AND expires_at > $1`, now, limit, true)
 }
 
-func (s *PostgresStorage) ListEventSubInbox(limit int) []EventSubInboxRecord {
+func (s *PostgresStorage) ListEventSubInbox(limit int) []domain.EventSubInboxRecord {
 	return s.listEventSubInbox("TRUE", time.Time{}, limit, false)
 }
 
-func (s *PostgresStorage) listEventSubInbox(where string, now time.Time, limit int, ascending bool) []EventSubInboxRecord {
+func (s *PostgresStorage) listEventSubInbox(where string, now time.Time, limit int, ascending bool) []domain.EventSubInboxRecord {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -339,7 +339,7 @@ func (s *PostgresStorage) listEventSubInbox(where string, now time.Time, limit i
 		return nil
 	}
 	defer rows.Close()
-	result := make([]EventSubInboxRecord, 0, limit)
+	result := make([]domain.EventSubInboxRecord, 0, limit)
 	for rows.Next() {
 		record, err := scanEventSubInbox(rows)
 		if err != nil {
@@ -373,7 +373,7 @@ func (s *PostgresStorage) CompleteEventSub(messageID string, completedAt time.Ti
 			return fmtDatabase("check completed EventSub record", err)
 		}
 		if !seen {
-			return ErrRegistrationNotFound
+			return domain.ErrRegistrationNotFound
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -406,7 +406,7 @@ func (s *PostgresStorage) MarkEventSubFailed(messageID string, failure error, fa
 		return fmtDatabase("mark EventSub inbox failed", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -423,7 +423,7 @@ func (s *PostgresStorage) RetryEventSub(messageID string, now time.Time) error {
 		return fmtDatabase("retry EventSub inbox record", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrRegistrationNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -583,8 +583,8 @@ func cleanupDeliveriesTx(ctx context.Context, tx pgx.Tx, now time.Time) error {
 	return nil
 }
 
-func scanDelivery(scanner databaseScanner) (DeliveryRecord, error) {
-	var record DeliveryRecord
+func scanDelivery(scanner databaseScanner) (domain.DeliveryRecord, error) {
+	var record domain.DeliveryRecord
 	var sentAt, ackedAt *time.Time
 	err := scanner.Scan(
 		&record.ID, &record.EventID, &record.InstallationID,
@@ -596,7 +596,7 @@ func scanDelivery(scanner databaseScanner) (DeliveryRecord, error) {
 		&sentAt, &ackedAt, &record.LastError,
 	)
 	if err != nil {
-		return DeliveryRecord{}, err
+		return domain.DeliveryRecord{}, err
 	}
 	if sentAt != nil {
 		record.SentAt = sentAt.UTC()
@@ -607,8 +607,8 @@ func scanDelivery(scanner databaseScanner) (DeliveryRecord, error) {
 	return record, nil
 }
 
-func scanEventSubInbox(scanner databaseScanner) (EventSubInboxRecord, error) {
-	var record EventSubInboxRecord
+func scanEventSubInbox(scanner databaseScanner) (domain.EventSubInboxRecord, error) {
+	var record domain.EventSubInboxRecord
 	var condition, event []byte
 	var lastAttemptAt *time.Time
 	err := scanner.Scan(
@@ -620,13 +620,13 @@ func scanEventSubInbox(scanner databaseScanner) (EventSubInboxRecord, error) {
 		&record.ReceivedAt, &lastAttemptAt, &record.LastError,
 	)
 	if err != nil {
-		return EventSubInboxRecord{}, err
+		return domain.EventSubInboxRecord{}, err
 	}
 	if err := json.Unmarshal(condition, &record.Envelope.Subscription.Condition); err != nil {
-		return EventSubInboxRecord{}, err
+		return domain.EventSubInboxRecord{}, err
 	}
 	if err := json.Unmarshal(event, &record.Envelope.Event); err != nil {
-		return EventSubInboxRecord{}, err
+		return domain.EventSubInboxRecord{}, err
 	}
 	if lastAttemptAt != nil {
 		record.LastAttemptAt = lastAttemptAt.UTC()

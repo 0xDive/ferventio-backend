@@ -5,11 +5,11 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
-func (s *PostgresStorage) Append(record AuditRecord) error {
+func (s *PostgresStorage) Append(record domain.AuditRecord) error {
 	record.Action = truncateAuditText(record.Action, 128)
 	record.Status = truncateAuditText(record.Status, 64)
 	record.InstallationID = truncateAuditText(record.InstallationID, 256)
@@ -49,17 +49,17 @@ func (s *PostgresStorage) Append(record AuditRecord) error {
 			SELECT id FROM audit_records
 			ORDER BY timestamp DESC, id DESC
 			OFFSET $1
-		)`, MaxAuditRecords); err != nil {
+		)`, domain.MaxAuditRecords); err != nil {
 		return fmtDatabase("trim audit records", err)
 	}
 	return commitDatabaseTx(ctx, tx, "audit append")
 }
 
-func (s *PostgresStorage) ListAudit(limit int) []AuditRecord {
+func (s *PostgresStorage) ListAudit(limit int) []domain.AuditRecord {
 	return s.listAudit(limit)
 }
 
-func (s *PostgresStorage) listAudit(limit int) []AuditRecord {
+func (s *PostgresStorage) listAudit(limit int) []domain.AuditRecord {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -74,9 +74,9 @@ func (s *PostgresStorage) listAudit(limit int) []AuditRecord {
 		return nil
 	}
 	defer rows.Close()
-	result := make([]AuditRecord, 0, limit)
+	result := make([]domain.AuditRecord, 0, limit)
 	for rows.Next() {
-		var record AuditRecord
+		var record domain.AuditRecord
 		if err := rows.Scan(
 			&record.ID, &record.Timestamp, &record.Action, &record.Status,
 			&record.InstallationID, &record.UserID, &record.ChannelID,
