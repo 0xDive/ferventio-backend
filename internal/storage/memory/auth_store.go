@@ -402,7 +402,10 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	deviceHash := security.HashSecret(deviceSecret)
-	removedSessions := 0
+
+	// Validate the entire target set before making any change. An incompatible
+	// pending authorization or handoff must not partially revoke a valid session.
+	var sessions, pendingRecords, handoffs []string
 	for key, session := range s.state.Sessions {
 		if session.InstallationID != installationID {
 			continue
@@ -410,8 +413,7 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 		if !security.EqualHash(session.DeviceHash, deviceHash) {
 			return 0, domain.ErrAuthDeviceMismatch
 		}
-		removedSessions++
-		delete(s.state.Sessions, key)
+		sessions = append(sessions, key)
 	}
 	for key, pending := range s.state.Pending {
 		if pending.InstallationID != installationID {
@@ -420,7 +422,7 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 		if !security.EqualHash(pending.DeviceHash, deviceHash) {
 			return 0, domain.ErrAuthDeviceMismatch
 		}
-		delete(s.state.Pending, key)
+		pendingRecords = append(pendingRecords, key)
 	}
 	for key, handoff := range s.state.Handoffs {
 		if handoff.InstallationID != installationID {
@@ -429,6 +431,18 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 		if !security.EqualHash(handoff.DeviceHash, deviceHash) {
 			return 0, domain.ErrAuthDeviceMismatch
 		}
+		handoffs = append(handoffs, key)
+	}
+	if len(sessions)+len(pendingRecords)+len(handoffs) == 0 {
+		return 0, nil
+	}
+	for _, key := range sessions {
+		delete(s.state.Sessions, key)
+	}
+	for _, key := range pendingRecords {
+		delete(s.state.Pending, key)
+	}
+	for _, key := range handoffs {
 		delete(s.state.Handoffs, key)
 	}
 	for id := range s.state.Credentials {
@@ -436,7 +450,7 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 			delete(s.state.Credentials, id)
 		}
 	}
-	return removedSessions, nil
+	return len(sessions), nil
 }
 
 // AccountRevocationTargets returns active-session installations and decrypted Twitch

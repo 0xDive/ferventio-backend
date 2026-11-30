@@ -43,6 +43,12 @@ func cleanupAuthFixture(t *testing.T, store *PostgresStorage, installation, cred
 		if _, err := store.pool.Exec(ctx, "DELETE FROM auth_sessions WHERE installation_id = $1", installation); err != nil {
 			t.Errorf("clean auth sessions: %v", err)
 		}
+		if _, err := store.pool.Exec(ctx, "DELETE FROM auth_pending WHERE installation_id = $1", installation); err != nil {
+			t.Errorf("clean pending auth: %v", err)
+		}
+		if _, err := store.pool.Exec(ctx, "DELETE FROM auth_handoffs WHERE installation_id = $1", installation); err != nil {
+			t.Errorf("clean auth handoffs: %v", err)
+		}
 		if _, err := store.pool.Exec(ctx, "DELETE FROM auth_credentials WHERE id = $1", credentialID); err != nil {
 			t.Errorf("clean auth credential: %v", err)
 		}
@@ -192,5 +198,67 @@ func TestPostgresAuthSessionConcurrentFirstWrite(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAuthRevocationValidationContract(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		store, err := memory.NewAuthStore(contractAuthKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkAuthRevocationValidation(t, store, "test-revocation", contractCredential("revocation-credential"))
+	})
+	t.Run("postgres", func(t *testing.T) {
+		store := openIntegrationStorage(t, contractAuthKey())
+		installation := fmt.Sprintf("contract-revoke-%d", time.Now().UnixNano())
+		credential := contractCredential(installation + "-credential")
+		cleanupAuthFixture(t, store, installation, credential.ID)
+		checkAuthRevocationValidation(t, store, installation, credential)
+	})
+}
+
+func checkAuthRevocationValidation(t *testing.T, store domain.AuthRepository, installation string, credential domain.AuthCredential) {
+	t.Helper()
+	const secret = "current-device-secret"
+	const otherSecret = "other-device-secret"
+	if err := store.PutCredential(credential); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.CreateSession(credential.ID, installation, secret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := installation + "-pending"
+	now := time.Now().UTC()
+	pending := domain.PendingAuthRecord{
+		InstallationID: installation,
+		DeviceHash:     security.HashSecret(otherSecret),
+		AppCallbackURI: "ferventio://auth/callback",
+		CreatedAt:      now,
+		ExpiresAt:      now.Add(time.Hour),
+	}
+	if err := store.PutPending(state, pending); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []string{secret, otherSecret} {
+		if removed, err := store.RevokeInstallation(installation, candidate); removed != 0 || !errors.Is(err, domain.ErrAuthDeviceMismatch) {
+			t.Fatalf("mixed binding revoke: removed=%d err=%v", removed, err)
+		}
+		if _, err := store.ResolveSession(token, installation, secret, 0); err != nil {
+			t.Fatalf("rejected revoke removed a valid session: %v", err)
+		}
+		if got, err := store.GetPending(state); err != nil || got.DeviceHash != pending.DeviceHash {
+			t.Fatalf("rejected revoke changed pending authorization: %v", err)
+		}
+	}
+	if _, err := store.ConsumePending(state); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.RevokeInstallation(installation, secret); removed != 1 || err != nil {
+		t.Fatalf("valid revoke: removed=%d err=%v", removed, err)
+	}
+	if _, err := store.ResolveSession(token, installation, secret, 0); !errors.Is(err, domain.ErrAuthNotFound) {
+		t.Fatalf("revoked session survived: %v", err)
 	}
 }
