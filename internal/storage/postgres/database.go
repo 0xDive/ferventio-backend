@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -40,6 +41,15 @@ type PostgresStorage struct {
 	pool *pgxpool.Pool
 	aead cipher.AEAD
 }
+
+var (
+	_ domain.RegistrationRepository = (*PostgresStorage)(nil)
+	_ domain.AuthRepository         = (*PostgresStorage)(nil)
+	_ domain.DeliveryRepository     = (*PostgresStorage)(nil)
+	_ domain.AuditRepository        = (*PostgresStorage)(nil)
+	_ domain.SettingsSyncRepository = (*PostgresStorage)(nil)
+	_ domain.ReadinessChecker       = (*PostgresStorage)(nil)
+)
 
 func OpenPostgresStorage(ctx context.Context, cfg config.Config) (*PostgresStorage, error) {
 	if strings.TrimSpace(cfg.DatabaseURL) == "" {

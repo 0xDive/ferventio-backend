@@ -14,6 +14,8 @@ type AuditStore struct {
 	state domain.AuditDiskState
 }
 
+var _ domain.AuditRepository = (*AuditStore)(nil)
+
 // NewAuditStore creates an isolated in-memory audit repository.
 func NewAuditStore() *AuditStore {
 	return &AuditStore{state: domain.AuditDiskState{Version: 1, Records: []domain.AuditRecord{}}}
@@ -37,7 +39,7 @@ func (s *AuditStore) Append(record domain.AuditRecord) error {
 	}
 	s.state.Records = append(s.state.Records, record)
 	s.trimLocked()
-	return s.persistLocked()
+	return nil
 }
 
 func (s *AuditStore) ListAudit(limit int) []domain.AuditRecord {
@@ -61,8 +63,4 @@ func (s *AuditStore) trimLocked() {
 	}
 	start := len(s.state.Records) - domain.MaxAuditRecords
 	s.state.Records = append([]domain.AuditRecord(nil), s.state.Records[start:]...)
-}
-
-func (s *AuditStore) persistLocked() error {
-	return nil
 }

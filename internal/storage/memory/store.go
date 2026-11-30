@@ -14,6 +14,8 @@ type RegistrationStore struct {
 	registrations map[string]domain.Registration
 }
 
+var _ domain.RegistrationRepository = (*RegistrationStore)(nil)
+
 // NewRegistrationStore creates an isolated in-memory registration repository.
 func NewRegistrationStore() *RegistrationStore {
 	return &RegistrationStore{registrations: make(map[string]domain.Registration)}
@@ -35,7 +37,7 @@ func (s *RegistrationStore) Upsert(registration domain.Registration) error {
 	registration.DeviceSecret = ""
 	registration = cloneRegistration(registration)
 	s.registrations[registration.InstallationID] = registration
-	return s.persistLocked()
+	return nil
 }
 
 func (s *RegistrationStore) List() []domain.Registration {
@@ -82,7 +84,7 @@ func (s *RegistrationStore) Delete(installationID, deviceSecret string) error {
 		return domain.ErrDeviceSecretMismatch
 	}
 	delete(s.registrations, installationID)
-	return s.persistLocked()
+	return nil
 }
 
 // DeleteForAccount removes push registrations bound to one Twitch user or explicitly
@@ -111,9 +113,6 @@ func (s *RegistrationStore) DeleteForAccount(userID string, installationIDs []st
 		return nil, nil
 	}
 	sort.Strings(removed)
-	if err := s.persistLocked(); err != nil {
-		return nil, err
-	}
 	return removed, nil
 }
 
@@ -169,8 +168,4 @@ func registrationSecretMatches(registration domain.Registration, provided string
 		return security.EqualHash(registration.DeviceSecretHash, security.HashSecret(provided))
 	}
 	return security.EqualSecret(registration.DeviceSecret, provided)
-}
-
-func (s *RegistrationStore) persistLocked() error {
-	return nil
 }

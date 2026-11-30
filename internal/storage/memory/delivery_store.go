@@ -15,6 +15,8 @@ type DeliveryStore struct {
 	state domain.DeliveryDiskState
 }
 
+var _ domain.DeliveryRepository = (*DeliveryStore)(nil)
+
 // NewDeliveryStore creates an isolated in-memory delivery repository.
 func NewDeliveryStore() *DeliveryStore {
 	return &DeliveryStore{
@@ -60,7 +62,7 @@ func (s *DeliveryStore) Enqueue(record domain.DeliveryRecord) (domain.DeliveryRe
 		}
 	}
 	s.state.Records[record.ID] = record
-	return record, true, s.persistLocked()
+	return record, true, nil
 }
 
 func (s *DeliveryStore) ListDeliveries(limit int) []domain.DeliveryRecord {
@@ -126,7 +128,7 @@ func (s *DeliveryStore) MarkSent(id string, sentAt time.Time) error {
 	record.LastError = ""
 	record.AvailableAt = sentAt.Add(domain.DeliveryRetryDelay(record.AttemptCount))
 	s.state.Records[id] = record
-	return s.persistLocked()
+	return nil
 }
 
 func (s *DeliveryStore) MarkFailed(id string, failure error, failedAt time.Time) error {
@@ -148,7 +150,7 @@ func (s *DeliveryStore) MarkFailed(id string, failure error, failedAt time.Time)
 		record.AvailableAt = failedAt.Add(domain.DeliveryRetryDelay(record.AttemptCount))
 	}
 	s.state.Records[id] = record
-	return s.persistLocked()
+	return nil
 }
 
 func (s *DeliveryStore) AckThrough(installationID, eventID string, ackedAt time.Time) error {
@@ -173,7 +175,7 @@ func (s *DeliveryStore) AckThrough(installationID, eventID string, ackedAt time.
 		record.LastError = ""
 		s.state.Records[id] = record
 	}
-	return s.persistLocked()
+	return nil
 }
 
 func (s *DeliveryStore) Ack(installationID, eventID string, ackedAt time.Time) error {
@@ -192,7 +194,7 @@ func (s *DeliveryStore) Ack(installationID, eventID string, ackedAt time.Time) e
 	if !found {
 		return domain.ErrRegistrationNotFound
 	}
-	return s.persistLocked()
+	return nil
 }
 
 // DeleteForInstallation removes queued notifications after a device is revoked.
@@ -206,10 +208,7 @@ func (s *DeliveryStore) DeleteForInstallation(installationID string) (int, error
 			removed++
 		}
 	}
-	if removed == 0 {
-		return 0, nil
-	}
-	return removed, s.persistLocked()
+	return removed, nil
 }
 
 func (s *DeliveryStore) EnqueueEventSub(
@@ -245,10 +244,6 @@ func (s *DeliveryStore) EnqueueEventSub(
 		ReceivedAt:  now,
 	}
 	s.state.EventSubInbox[messageID] = record
-	if err := s.persistLocked(); err != nil {
-		delete(s.state.EventSubInbox, messageID)
-		return domain.EventSubInboxRecord{}, false, err
-	}
 	return record, true, nil
 }
 
@@ -302,7 +297,7 @@ func (s *DeliveryStore) ListEventSubInbox(limit int) []domain.EventSubInboxRecor
 func (s *DeliveryStore) CompleteEventSub(messageID string, completedAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	record, exists := s.state.EventSubInbox[messageID]
+	_, exists := s.state.EventSubInbox[messageID]
 	if !exists {
 		if _, seen := s.state.Seen[messageID]; seen {
 			return nil
@@ -310,17 +305,7 @@ func (s *DeliveryStore) CompleteEventSub(messageID string, completedAt time.Time
 		return domain.ErrRegistrationNotFound
 	}
 	delete(s.state.EventSubInbox, messageID)
-	previousSeen, hadSeen := s.state.Seen[messageID]
 	s.addSeenEventSubLocked(messageID, completedAt)
-	if err := s.persistLocked(); err != nil {
-		s.state.EventSubInbox[messageID] = record
-		if hadSeen {
-			s.state.Seen[messageID] = previousSeen
-		} else {
-			delete(s.state.Seen, messageID)
-		}
-		return err
-	}
 	return nil
 }
 
@@ -344,7 +329,7 @@ func (s *DeliveryStore) MarkEventSubFailed(messageID string, failure error, fail
 		record.AvailableAt = failedAt.Add(domain.DeliveryRetryDelay(record.AttemptCount))
 	}
 	s.state.EventSubInbox[messageID] = record
-	return s.persistLocked()
+	return nil
 }
 
 func (s *DeliveryStore) RetryEventSub(messageID string, now time.Time) error {
@@ -360,7 +345,7 @@ func (s *DeliveryStore) RetryEventSub(messageID string, now time.Time) error {
 	record.ExpiresAt = now.Add(24 * time.Hour)
 	record.LastError = ""
 	s.state.EventSubInbox[messageID] = record
-	return s.persistLocked()
+	return nil
 }
 
 func (s *DeliveryStore) HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) bool {
@@ -379,10 +364,6 @@ func (s *DeliveryStore) SeenEventSub(messageID string, now time.Time, ttl time.D
 		return true, nil
 	}
 	s.addSeenEventSubLocked(messageID, now)
-	if err := s.persistLocked(); err != nil {
-		delete(s.state.Seen, messageID)
-		return false, err
-	}
 	return false, nil
 }
 
@@ -390,7 +371,7 @@ func (s *DeliveryStore) ForgetEventSub(messageID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.state.Seen, messageID)
-	return s.persistLocked()
+	return nil
 }
 
 func (s *DeliveryStore) ChannelStateChanges(
@@ -417,19 +398,10 @@ func (s *DeliveryStore) SaveChannelState(
 	if channelID == "" {
 		return errors.New("channel id is required")
 	}
-	previous, exists := s.state.ChannelStates[channelID]
 	s.state.ChannelStates[channelID] = domain.ChannelNotificationState{
 		Title:        title,
 		CategoryName: categoryName,
 		UpdatedAt:    now,
-	}
-	if err := s.persistLocked(); err != nil {
-		if exists {
-			s.state.ChannelStates[channelID] = previous
-		} else {
-			delete(s.state.ChannelStates, channelID)
-		}
-		return err
 	}
 	return nil
 }
@@ -452,7 +424,7 @@ func (s *DeliveryStore) Cleanup(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cleanupLocked(now)
-	return s.persistLocked()
+	return nil
 }
 
 func (s *DeliveryStore) cleanupLocked(now time.Time) {
@@ -545,8 +517,4 @@ func (s *DeliveryStore) trimCompletedDeliveriesLocked(limit int) {
 		}
 		delete(s.state.Records, record.ID)
 	}
-}
-
-func (s *DeliveryStore) persistLocked() error {
-	return nil
 }

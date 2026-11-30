@@ -15,6 +15,8 @@ type SettingsSyncStore struct {
 	state domain.SettingsSyncDiskState
 }
 
+var _ domain.SettingsSyncRepository = (*SettingsSyncStore)(nil)
+
 // NewSettingsSyncStore creates an isolated in-memory settings repository.
 func NewSettingsSyncStore() *SettingsSyncStore {
 	return &SettingsSyncStore{

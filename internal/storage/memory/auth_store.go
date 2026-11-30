@@ -19,6 +19,8 @@ type AuthStore struct {
 	state domain.AuthDiskState
 }
 
+var _ domain.AuthRepository = (*AuthStore)(nil)
+
 // NewAuthStore constructs an isolated auth repository with the configured encryption key.
 func NewAuthStore(base64Key string) (*AuthStore, error) {
 	key, err := config.DecodeAuthKey(base64Key)
@@ -53,7 +55,7 @@ func (s *AuthStore) PutPending(state string, record domain.PendingAuthRecord) er
 		return domain.ErrAuthCapacity
 	}
 	s.state.Pending[security.HashSecret(state)] = record
-	return s.persistLocked()
+	return nil
 }
 
 func (s *AuthStore) GetPending(state string) (domain.PendingAuthRecord, error) {
@@ -78,9 +80,6 @@ func (s *AuthStore) ConsumePending(state string) (domain.PendingAuthRecord, erro
 		return domain.PendingAuthRecord{}, domain.ErrAuthNotFound
 	}
 	delete(s.state.Pending, key)
-	if err := s.persistLocked(); err != nil {
-		return domain.PendingAuthRecord{}, err
-	}
 	if time.Now().UTC().After(record.ExpiresAt) {
 		return domain.PendingAuthRecord{}, domain.ErrAuthExpired
 	}
@@ -100,12 +99,9 @@ func (s *AuthStore) PutHandoff(code string, record domain.AuthHandoffRecord) err
 	if len(s.state.Handoffs) > domain.MaxAuthHandoffs {
 		delete(s.state.Handoffs, security.HashSecret(code))
 		s.cleanupExpiredLocked(time.Now().UTC())
-		if err := s.persistLocked(); err != nil {
-			return err
-		}
 		return domain.ErrAuthCapacity
 	}
-	return s.persistLocked()
+	return nil
 }
 
 func (s *AuthStore) ConsumeHandoff(code, installationID, deviceSecret, state string) (domain.AuthHandoffRecord, error) {
@@ -118,7 +114,6 @@ func (s *AuthStore) ConsumeHandoff(code, installationID, deviceSecret, state str
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
 		delete(s.state.Handoffs, key)
-		_ = s.persistLocked()
 		return domain.AuthHandoffRecord{}, domain.ErrAuthExpired
 	}
 	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
@@ -128,19 +123,13 @@ func (s *AuthStore) ConsumeHandoff(code, installationID, deviceSecret, state str
 		return domain.AuthHandoffRecord{}, domain.ErrAuthStateMismatch
 	}
 	delete(s.state.Handoffs, key)
-	if err := s.persistLocked(); err != nil {
-		return domain.AuthHandoffRecord{}, err
-	}
 	return record, nil
 }
 
 func (s *AuthStore) PutCredential(credential domain.AuthCredential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.setCredentialLocked(credential); err != nil {
-		return err
-	}
-	return s.persistLocked()
+	return s.setCredentialLocked(credential)
 }
 
 func (s *AuthStore) PutCredentialAndHandoff(
@@ -167,12 +156,9 @@ func (s *AuthStore) PutCredentialAndHandoff(
 	if len(s.state.Handoffs) > domain.MaxAuthHandoffs {
 		delete(s.state.Handoffs, handoffKey)
 		s.cleanupExpiredLocked(time.Now().UTC())
-		if err := s.persistLocked(); err != nil {
-			return err
-		}
 		return domain.ErrAuthCapacity
 	}
-	return s.persistLocked()
+	return nil
 }
 
 func (s *AuthStore) setCredentialLocked(credential domain.AuthCredential) error {
@@ -301,9 +287,6 @@ func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret str
 		ExpiresAt:      expiresAt,
 	}
 	s.cleanupExpiredLocked(now)
-	if err := s.persistLocked(); err != nil {
-		return "", time.Time{}, err
-	}
 	return token, expiresAt, nil
 }
 
@@ -321,7 +304,6 @@ func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, r
 		if !s.credentialInUseLocked(record.CredentialID) {
 			delete(s.state.Credentials, record.CredentialID)
 		}
-		_ = s.persistLocked()
 		return domain.AuthSessionRecord{}, domain.ErrAuthExpired
 	}
 	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
@@ -330,9 +312,6 @@ func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, r
 	if renewTTL > 0 && record.ExpiresAt.Before(now.Add(renewTTL/2)) {
 		record.ExpiresAt = now.Add(renewTTL)
 		s.state.Sessions[key] = record
-		if err := s.persistLocked(); err != nil {
-			return domain.AuthSessionRecord{}, err
-		}
 	}
 	return record, nil
 }
@@ -373,7 +352,7 @@ func (s *AuthStore) DeleteSession(token, installationID, deviceSecret string) er
 	if !s.credentialInUseLocked(record.CredentialID) {
 		delete(s.state.Credentials, record.CredentialID)
 	}
-	return s.persistLocked()
+	return nil
 }
 
 // InstallationBinding reports whether any auth artifact belongs to this installation and
@@ -424,7 +403,6 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 	defer s.mu.Unlock()
 	deviceHash := security.HashSecret(deviceSecret)
 	removedSessions := 0
-	mutated := false
 	for key, session := range s.state.Sessions {
 		if session.InstallationID != installationID {
 			continue
@@ -433,7 +411,6 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 			return 0, domain.ErrAuthDeviceMismatch
 		}
 		removedSessions++
-		mutated = true
 		delete(s.state.Sessions, key)
 	}
 	for key, pending := range s.state.Pending {
@@ -443,7 +420,6 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 		if !security.EqualHash(pending.DeviceHash, deviceHash) {
 			return 0, domain.ErrAuthDeviceMismatch
 		}
-		mutated = true
 		delete(s.state.Pending, key)
 	}
 	for key, handoff := range s.state.Handoffs {
@@ -453,19 +429,14 @@ func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int
 		if !security.EqualHash(handoff.DeviceHash, deviceHash) {
 			return 0, domain.ErrAuthDeviceMismatch
 		}
-		mutated = true
 		delete(s.state.Handoffs, key)
 	}
 	for id := range s.state.Credentials {
 		if !s.credentialInUseLocked(id) {
-			mutated = true
 			delete(s.state.Credentials, id)
 		}
 	}
-	if !mutated {
-		return 0, nil
-	}
-	return removedSessions, s.persistLocked()
+	return removedSessions, nil
 }
 
 // AccountRevocationTargets returns active-session installations and decrypted Twitch
@@ -547,7 +518,6 @@ func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) 
 		}
 	}
 	result := domain.AccountRevocationResult{}
-	mutated := false
 	for key, session := range s.state.Sessions {
 		if _, ok := credentialIDs[session.CredentialID]; !ok {
 			continue
@@ -555,7 +525,6 @@ func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) 
 		installations[session.InstallationID] = struct{}{}
 		delete(s.state.Sessions, key)
 		result.RemovedSessions++
-		mutated = true
 	}
 	for key, handoff := range s.state.Handoffs {
 		_, credentialMatches := credentialIDs[handoff.CredentialID]
@@ -565,31 +534,24 @@ func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) 
 		}
 		installations[handoff.InstallationID] = struct{}{}
 		delete(s.state.Handoffs, key)
-		mutated = true
 	}
 	for key, pending := range s.state.Pending {
 		if _, ok := installations[pending.InstallationID]; ok {
 			delete(s.state.Pending, key)
-			mutated = true
 		}
 	}
 	for credentialID := range credentialIDs {
 		if _, ok := s.state.Credentials[credentialID]; ok {
 			delete(s.state.Credentials, credentialID)
 			result.RemovedCredentials++
-			mutated = true
 		}
 	}
 	for credentialID := range s.state.Credentials {
 		if !s.credentialInUseLocked(credentialID) {
 			delete(s.state.Credentials, credentialID)
-			mutated = true
 		}
 	}
-	if !mutated {
-		return result, nil
-	}
-	return result, s.persistLocked()
+	return result, nil
 }
 
 // DeleteCredentialIfUnused removes an OAuth credential left behind by a consumed handoff
@@ -605,7 +567,7 @@ func (s *AuthStore) DeleteCredentialIfUnused(credentialID string) error {
 		return nil
 	}
 	delete(s.state.Credentials, credentialID)
-	return s.persistLocked()
+	return nil
 }
 
 func (s *AuthStore) credentialInUseLocked(credentialID string) bool {
@@ -643,24 +605,4 @@ func (s *AuthStore) cleanupExpiredLocked(now time.Time) {
 			delete(s.state.Credentials, id)
 		}
 	}
-}
-
-func (s *AuthStore) ensureMapsLocked() {
-	if s.state.Credentials == nil {
-		s.state.Credentials = map[string]domain.AuthCredentialRecord{}
-	}
-	if s.state.Sessions == nil {
-		s.state.Sessions = map[string]domain.AuthSessionRecord{}
-	}
-	if s.state.Pending == nil {
-		s.state.Pending = map[string]domain.PendingAuthRecord{}
-	}
-	if s.state.Handoffs == nil {
-		s.state.Handoffs = map[string]domain.AuthHandoffRecord{}
-	}
-}
-
-func (s *AuthStore) persistLocked() error {
-	s.ensureMapsLocked()
-	return nil
 }
