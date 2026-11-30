@@ -315,14 +315,10 @@ func (s *PostgresStorage) CreateSession(
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return "", time.Time{}, fmtDatabase("load existing installation session", err)
 	}
-	if _, err := tx.Exec(ctx,
-		"DELETE FROM auth_sessions WHERE installation_id = $1 AND device_hash = $2",
-		installationID, expectedDeviceHash,
-	); err != nil {
-		return "", time.Time{}, fmtDatabase("replace installation auth session", err)
-	}
+	// Replacing a session for this installation does not consume another slot.
+	// Keep the old row until the guarded upsert succeeds.
 	var count int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM auth_sessions").Scan(&count); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM auth_sessions WHERE installation_id <> $1", installationID).Scan(&count); err != nil {
 		return "", time.Time{}, fmtDatabase("count auth sessions", err)
 	}
 	if count >= domain.MaxAuthSessions {
@@ -333,14 +329,25 @@ func (s *PostgresStorage) CreateSession(
 		return "", time.Time{}, err
 	}
 	expiresAt := now.Add(ttl)
-	_, err = tx.Exec(ctx, `
+	// A concurrent first insert can become visible only at the unique-index
+	// conflict. Preserve its device binding while allowing same-device rotation.
+	command, err := tx.Exec(ctx, `
         INSERT INTO auth_sessions (
             token_hash, credential_id, installation_id, device_hash, created_at, expires_at
-        ) VALUES ($1,$2,$3,$4,$5,$6)`,
+        ) VALUES ($1,$2,$3,$4,$5,$6)
+        ON CONFLICT (installation_id) DO UPDATE SET
+            token_hash = EXCLUDED.token_hash,
+            credential_id = EXCLUDED.credential_id,
+            created_at = EXCLUDED.created_at,
+            expires_at = EXCLUDED.expires_at
+        WHERE auth_sessions.device_hash = EXCLUDED.device_hash`,
 		security.HashSecret(token), credentialID, installationID, expectedDeviceHash, now, expiresAt,
 	)
 	if err != nil {
 		return "", time.Time{}, fmtDatabase("insert auth session", err)
+	}
+	if command.RowsAffected() == 0 {
+		return "", time.Time{}, domain.ErrAuthDeviceMismatch
 	}
 	if err := deleteOrphanCredentials(ctx, tx); err != nil {
 		return "", time.Time{}, err
