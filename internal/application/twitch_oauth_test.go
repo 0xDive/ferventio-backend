@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -56,7 +55,7 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +162,7 @@ func TestModeratedChannelIDsUsesVerifiedHelixPages(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +218,7 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,17 +2,13 @@ package memory
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestStoreRejectsSecretReplacement(t *testing.T) {
-	store, err := OpenStore(filepath.Join(t.TempDir(), "registrations.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := NewRegistrationStore()
 
 	registration := domain.Registration{
 		InstallationID:       "installation-1",
@@ -33,10 +29,7 @@ func TestStoreRejectsSecretReplacement(t *testing.T) {
 }
 
 func TestStoreHashesDeviceSecrets(t *testing.T) {
-	store, err := OpenStore("")
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := NewRegistrationStore()
 	registration := domain.Registration{
 		InstallationID: "installation", DeviceSecret: "plain-secret",
 		Provider: "embedded_socket", AppVersion: "test", Platform: "android",
@@ -57,10 +50,7 @@ func TestStoreHashesDeviceSecrets(t *testing.T) {
 }
 
 func TestStoreCopiesNotificationChannelRules(t *testing.T) {
-	store, err := OpenStore("")
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := NewRegistrationStore()
 	registration := domain.Registration{
 		InstallationID: "installation-rules",
 		DeviceSecret:   "plain-secret",

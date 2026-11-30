@@ -16,10 +16,7 @@ import (
 
 func TestRegistrationRepositoryContract(t *testing.T) {
 	t.Run("memory", func(t *testing.T) {
-		store, err := memory.OpenStore("")
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := memory.NewRegistrationStore()
 		checkRegistrationContract(t, store)
 	})
 	t.Run("postgres", func(t *testing.T) {

@@ -106,7 +106,7 @@ func TestAuthIPRateLimitReturns429AndAudit(t *testing.T) {
 	if !strings.Contains(second.Body.String(), "rate limit exceeded") {
 		t.Fatalf("unexpected body: %s", second.Body.String())
 	}
-	records := audit.List(10)
+	records := audit.ListAudit(10)
 	if len(records) != 1 || records[0].Action != "security.rate_limit" || !strings.Contains(records[0].Detail, "policy=auth_ip") {
 		t.Fatalf("unexpected audit records: %+v", records)
 	}
@@ -182,7 +182,7 @@ func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
 			t.Fatalf("rate-limited attempt status=%d body=%s", response.Code, response.Body.String())
 		}
 	}
-	records := audit.List(100)
+	records := audit.ListAudit(100)
 	if len(records) == 0 {
 		t.Fatal("expected bounded invalid EventSub audit records")
 	}

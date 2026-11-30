@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +17,7 @@ func testAuthKey() string {
 }
 
 func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "auth.json")
-	store, err := OpenAuthStore(path, testAuthKey())
+	store, err := NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +108,7 @@ func TestAuthStoreEncryptsTwitchTokensAndBindsSession(t *testing.T) {
 }
 
 func TestAuthStorePendingAndHandoffAreOneTime(t *testing.T) {
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +135,7 @@ func TestAuthStorePendingAndHandoffAreOneTime(t *testing.T) {
 }
 
 func TestCreateSessionReplacesPreviousSessionForInstallation(t *testing.T) {
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +181,7 @@ func TestCreateSessionReplacesPreviousSessionForInstallation(t *testing.T) {
 }
 
 func TestCreateSessionRejectsSecretReplacementForInstallation(t *testing.T) {
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}

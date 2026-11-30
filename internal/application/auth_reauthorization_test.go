@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +28,7 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 	defer twitch.Close()
 
 	cfg := reauthorizationTestConfig(twitch.URL)
-	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +133,7 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	defer twitch.Close()
 
 	cfg := reauthorizationTestConfig(twitch.URL)
-	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}

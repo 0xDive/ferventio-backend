@@ -9,18 +9,17 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
-type Store struct {
+type RegistrationStore struct {
 	mu            sync.RWMutex
 	registrations map[string]domain.Registration
 }
 
-// OpenStore returns an isolated in-memory repository. Production uses PostgresStorage.
-// The path argument is retained for source compatibility with the unit-test suite.
-func OpenStore(_ string) (*Store, error) {
-	return &Store{registrations: make(map[string]domain.Registration)}, nil
+// NewRegistrationStore creates an isolated in-memory registration repository.
+func NewRegistrationStore() *RegistrationStore {
+	return &RegistrationStore{registrations: make(map[string]domain.Registration)}
 }
 
-func (s *Store) Upsert(registration domain.Registration) error {
+func (s *RegistrationStore) Upsert(registration domain.Registration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -39,7 +38,7 @@ func (s *Store) Upsert(registration domain.Registration) error {
 	return s.persistLocked()
 }
 
-func (s *Store) List() []domain.Registration {
+func (s *RegistrationStore) List() []domain.Registration {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]domain.Registration, 0, len(s.registrations))
@@ -49,7 +48,7 @@ func (s *Store) List() []domain.Registration {
 	return result
 }
 
-func (s *Store) Get(installationID string) (domain.Registration, error) {
+func (s *RegistrationStore) Get(installationID string) (domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	registration, ok := s.registrations[installationID]
@@ -59,7 +58,7 @@ func (s *Store) Get(installationID string) (domain.Registration, error) {
 	return publicRegistration(registration), nil
 }
 
-func (s *Store) Authenticate(installationID, deviceSecret string) (domain.Registration, error) {
+func (s *RegistrationStore) Authenticate(installationID, deviceSecret string) (domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	registration, ok := s.registrations[installationID]
@@ -72,7 +71,7 @@ func (s *Store) Authenticate(installationID, deviceSecret string) (domain.Regist
 	return publicRegistration(registration), nil
 }
 
-func (s *Store) Delete(installationID, deviceSecret string) error {
+func (s *RegistrationStore) Delete(installationID, deviceSecret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	registration, ok := s.registrations[installationID]
@@ -89,7 +88,7 @@ func (s *Store) Delete(installationID, deviceSecret string) error {
 // DeleteForAccount removes push registrations bound to one Twitch user or explicitly
 // identified by the account auth store. It is an internal destructive operation and
 // therefore does not accept device secrets.
-func (s *Store) DeleteForAccount(userID string, installationIDs []string) ([]string, error) {
+func (s *RegistrationStore) DeleteForAccount(userID string, installationIDs []string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	userID = strings.TrimSpace(userID)
@@ -172,6 +171,6 @@ func registrationSecretMatches(registration domain.Registration, provided string
 	return security.EqualSecret(registration.DeviceSecret, provided)
 }
 
-func (s *Store) persistLocked() error {
+func (s *RegistrationStore) persistLocked() error {
 	return nil
 }

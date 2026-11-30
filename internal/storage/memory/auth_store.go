@@ -19,7 +19,8 @@ type AuthStore struct {
 	state domain.AuthDiskState
 }
 
-func OpenAuthStore(_ string, base64Key string) (*AuthStore, error) {
+// NewAuthStore constructs an isolated auth repository with the configured encryption key.
+func NewAuthStore(base64Key string) (*AuthStore, error) {
 	key, err := config.DecodeAuthKey(base64Key)
 	if err != nil {
 		return nil, err

@@ -3,7 +3,6 @@ package memory
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,10 +10,7 @@ import (
 )
 
 func TestDeliveryStoreQueueAckAndResume(t *testing.T) {
-	store, err := OpenDeliveryStore(filepath.Join(t.TempDir(), "deliveries.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := NewDeliveryStore()
 	now := time.Now().UTC().Truncate(time.Second)
 	first, created, err := store.Enqueue(domain.DeliveryRecord{
 		ID: "delivery-1", EventID: "event-1", InstallationID: "device-1",
@@ -56,7 +52,7 @@ func TestDeliveryStoreQueueAckAndResume(t *testing.T) {
 }
 
 func TestEventSubDedupCanBeReleased(t *testing.T) {
-	store := newMemoryDeliveryStore()
+	store := NewDeliveryStore()
 	now := time.Now().UTC()
 	seen, err := store.SeenEventSub("message-1", now, time.Hour)
 	if err != nil || seen {
@@ -76,7 +72,7 @@ func TestEventSubDedupCanBeReleased(t *testing.T) {
 }
 
 func TestChannelNotificationStateDetectsTitleAndGameChanges(t *testing.T) {
-	store := newMemoryDeliveryStore()
+	store := NewDeliveryStore()
 	now := time.Now().UTC()
 	titleChanged, gameChanged, initialized, err := store.UpdateChannelState("channel-1", "Title one", "Game one", now)
 	if err != nil || !initialized || titleChanged || gameChanged {
@@ -92,12 +88,8 @@ func TestChannelNotificationStateDetectsTitleAndGameChanges(t *testing.T) {
 	}
 }
 
-func TestEventSubInboxPersistsRetriesAndCompletes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "deliveries.json")
-	store, err := OpenDeliveryStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestEventSubInboxRetriesAndCompletes(t *testing.T) {
+	store := NewDeliveryStore()
 	now := time.Now().UTC().Truncate(time.Second)
 	envelope := domain.EventSubEnvelope{Event: map[string]any{"broadcaster_user_id": "channel-1"}}
 	envelope.Subscription.Type = "stream.online"
@@ -134,7 +126,7 @@ func TestEventSubInboxPersistsRetriesAndCompletes(t *testing.T) {
 }
 
 func TestDeliveryStoreDoesNotDropPendingRecordsWhenFull(t *testing.T) {
-	store := newMemoryDeliveryStore()
+	store := NewDeliveryStore()
 	now := time.Now().UTC()
 	for index := 0; index < domain.MaxDeliveryRecords; index++ {
 		id := fmt.Sprintf("delivery-%d", index)
@@ -156,7 +148,7 @@ func TestDeliveryStoreDoesNotDropPendingRecordsWhenFull(t *testing.T) {
 }
 
 func TestEventSubInboxDoesNotDropPendingRecordsWhenFull(t *testing.T) {
-	store := newMemoryDeliveryStore()
+	store := NewDeliveryStore()
 	now := time.Now().UTC()
 	for index := 0; index < domain.MaxEventSubInboxRecords; index++ {
 		id := fmt.Sprintf("message-%d", index)

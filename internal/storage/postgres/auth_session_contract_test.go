@@ -51,7 +51,7 @@ func cleanupAuthFixture(t *testing.T, store *PostgresStorage, installation, cred
 
 func TestAuthSessionRepositoryContract(t *testing.T) {
 	t.Run("memory", func(t *testing.T) {
-		store, err := memory.OpenAuthStore("", contractAuthKey())
+		store, err := memory.NewAuthStore(contractAuthKey())
 		if err != nil {
 			t.Fatal(err)
 		}

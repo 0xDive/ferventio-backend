@@ -15,7 +15,8 @@ type DeliveryStore struct {
 	state domain.DeliveryDiskState
 }
 
-func newMemoryDeliveryStore() *DeliveryStore {
+// NewDeliveryStore creates an isolated in-memory delivery repository.
+func NewDeliveryStore() *DeliveryStore {
 	return &DeliveryStore{
 		state: domain.DeliveryDiskState{
 			Version:       1,
@@ -27,9 +28,6 @@ func newMemoryDeliveryStore() *DeliveryStore {
 	}
 }
 
-func OpenDeliveryStore(_ string) (*DeliveryStore, error) {
-	return newMemoryDeliveryStore(), nil
-}
 func (s *DeliveryStore) Enqueue(record domain.DeliveryRecord) (domain.DeliveryRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -65,7 +63,7 @@ func (s *DeliveryStore) Enqueue(record domain.DeliveryRecord) (domain.DeliveryRe
 	return record, true, s.persistLocked()
 }
 
-func (s *DeliveryStore) List(limit int) []domain.DeliveryRecord {
+func (s *DeliveryStore) ListDeliveries(limit int) []domain.DeliveryRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
@@ -85,12 +83,6 @@ func (s *DeliveryStore) List(limit int) []domain.DeliveryRecord {
 		records = records[:limit]
 	}
 	return records
-}
-
-// ListDeliveries implements DeliveryRepository while retaining List for focused
-// in-memory store tests.
-func (s *DeliveryStore) ListDeliveries(limit int) []domain.DeliveryRecord {
-	return s.List(limit)
 }
 
 func (s *DeliveryStore) PendingForInstallation(installationID string, limit int, now time.Time) []domain.DeliveryRecord {
@@ -558,6 +550,3 @@ func (s *DeliveryStore) trimCompletedDeliveriesLocked(limit int) {
 func (s *DeliveryStore) persistLocked() error {
 	return nil
 }
-
-// NewDeliveryStore creates an isolated in-memory delivery repository.
-func NewDeliveryStore() *DeliveryStore { return newMemoryDeliveryStore() }

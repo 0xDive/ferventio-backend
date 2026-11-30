@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -71,7 +70,7 @@ func TestServerOAuthMobileFlow(t *testing.T) {
 		AuthLeaseTTL:          time.Minute,
 		RequestBodyMaxBytes:   64 << 10,
 	}
-	store, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}

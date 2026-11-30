@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,22 +16,15 @@ import (
 )
 
 func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
-	temporary := t.TempDir()
 	cfg := revocationTestConfig("")
 	cfg.AuthSessionTTL = 365 * 24 * time.Hour
 	cfg.AuthLeaseTTL = time.Minute
-	authStore, err := memory.OpenAuthStore(filepath.Join(temporary, "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrationStore, err := memory.OpenStore(filepath.Join(temporary, "registrations.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	deliveryStore, err := memory.OpenDeliveryStore(filepath.Join(temporary, "deliveries.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	registrationStore := memory.NewRegistrationStore()
+	deliveryStore := memory.NewDeliveryStore()
 	auditStore := memory.NewAuditStore()
 
 	now := time.Now().UTC()
@@ -157,7 +149,7 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	if pending := deliveryStore.PendingForInstallation(otherInstallation, 10, deliveryCheckAt); len(pending) != 1 {
 		t.Fatalf("other deliveries must remain: %+v", pending)
 	}
-	records := auditStore.List(10)
+	records := auditStore.ListAudit(10)
 	if len(records) != 1 || records[0].Action != "auth.device.revoke" || records[0].InstallationID != targetInstallation {
 		t.Fatalf("unexpected audit records: %+v", records)
 	}
@@ -167,7 +159,7 @@ func TestRevokeMobileDeviceRejectsWrongDeviceSecretWithoutMutation(t *testing.T)
 	cfg := revocationTestConfig("")
 	cfg.AuthSessionTTL = 24 * time.Hour
 	cfg.AuthLeaseTTL = time.Minute
-	authStore, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}

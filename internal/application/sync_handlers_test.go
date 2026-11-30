@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -51,8 +50,7 @@ func TestValidateSettingsSyncPayloadVersions(t *testing.T) {
 }
 
 func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
-	tempDir := t.TempDir()
-	authStore, err := memory.OpenAuthStore(filepath.Join(tempDir, "auth.json"), testAuthKey())
+	authStore, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,10 +76,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	syncStore, err := memory.OpenSettingsSyncStore(filepath.Join(tempDir, "settings-sync.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	syncStore := memory.NewSettingsSyncStore()
 	server := newTestServer(Dependencies{
 		Config:   config.Config{AuthSessionTTL: time.Hour},
 		Auth:     authStore,

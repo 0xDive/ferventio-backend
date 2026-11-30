@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -65,19 +64,12 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	defer twitch.Close()
 
 	cfg := revocationTestConfig(twitch.URL)
-	temporary := t.TempDir()
-	authStore, err := memory.OpenAuthStore(filepath.Join(temporary, "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrationStore, err := memory.OpenStore(filepath.Join(temporary, "registrations.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	deliveryStore, err := memory.OpenDeliveryStore(filepath.Join(temporary, "deliveries.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	registrationStore := memory.NewRegistrationStore()
+	deliveryStore := memory.NewDeliveryStore()
 	auditStore := memory.NewAuditStore()
 	now := time.Now().UTC()
 	installA1, secretA1 := "installation-a1", strings.Repeat("a", 48)
@@ -202,7 +194,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	if strings.Join(gotRevoked, ",") != "access-a1,access-a2" {
 		t.Fatalf("unexpected Twitch revoke calls: %v", gotRevoked)
 	}
-	records := auditStore.List(10)
+	records := auditStore.ListAudit(10)
 	if len(records) != 1 || records[0].Action != "auth.sessions.revoke_all" || records[0].InstallationID != installA1 {
 		t.Fatalf("unexpected audit records: %+v", records)
 	}
@@ -216,7 +208,7 @@ func TestRevokeAllMobileSessionsRejectsWrongBearerWithoutMutation(t *testing.T) 
 	}))
 	defer twitch.Close()
 	cfg := revocationTestConfig(twitch.URL)
-	authStore, err := memory.OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +254,12 @@ func TestRevokeAccessTokenUsesFormEncodedBody(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer twitch.Close()
-	client := newTwitchOAuthClient(revocationTestConfig(twitch.URL), &memory.AuthStore{})
+	cfg := revocationTestConfig(twitch.URL)
+	store, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newTwitchOAuthClient(cfg, store)
 	if err := client.revokeAccessToken(context.Background(), domain.AuthCredential{ID: "credential", AccessToken: "token+/="}); err != nil {
 		t.Fatal(err)
 	}

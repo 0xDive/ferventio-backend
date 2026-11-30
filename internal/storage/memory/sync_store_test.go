@@ -3,17 +3,13 @@ package memory
 import (
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestSettingsSyncStoreConflictHistoryAndRestore(t *testing.T) {
-	store, err := OpenSettingsSyncStore(filepath.Join(t.TempDir(), "sync.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := NewSettingsSyncStore()
 	first, err := store.Put("user", "device-a", 0, false, "0.9.7", "hash-a", json.RawMessage(`{"value":1}`))
 	if err != nil || first.Revision != 1 {
 		t.Fatalf("first put: snapshot=%+v err=%v", first, err)

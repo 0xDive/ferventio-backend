@@ -30,10 +30,7 @@ func (s *retryTestSender) Send(context.Context, domain.Registration, domain.Noti
 }
 
 func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
-	store, err := memory.OpenStore("")
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := memory.NewRegistrationStore()
 	registration := domain.Registration{InstallationID: "device-1", DeviceSecret: "secret", Provider: "fcm", Platform: "android"}
 	if err := store.Upsert(registration); err != nil {
 		t.Fatal(err)
@@ -57,7 +54,7 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	records := deliveries.List(10)
+	records := deliveries.ListDeliveries(10)
 	if len(records) != 1 || records[0].Status != domain.DeliveryStatusPending || records[0].AttemptCount != 1 {
 		t.Fatalf("after failure = %#v", records)
 	}
@@ -65,7 +62,7 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	server.flushPending("device-1")
 
-	records = deliveries.List(10)
+	records = deliveries.ListDeliveries(10)
 	if len(records) != 1 || records[0].Status != domain.DeliveryStatusAcked {
 		t.Fatalf("after retry = %#v", records)
 	}
@@ -75,10 +72,7 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 }
 
 func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
-	store, err := memory.OpenStore("")
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := memory.NewRegistrationStore()
 	registration := domain.Registration{
 		InstallationID: "device-failure-isolation",
 		DeviceSecret:   "secret",
@@ -122,7 +116,7 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 	if sender.calls != 1 {
 		t.Fatalf("sender calls = %d, want 1 after first transport failure", sender.calls)
 	}
-	records := deliveries.List(10)
+	records := deliveries.ListDeliveries(10)
 	attempted := 0
 	for _, record := range records {
 		if record.AttemptCount > 0 {

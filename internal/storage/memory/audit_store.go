@@ -14,13 +14,11 @@ type AuditStore struct {
 	state domain.AuditDiskState
 }
 
-func newMemoryAuditStore() *AuditStore {
+// NewAuditStore creates an isolated in-memory audit repository.
+func NewAuditStore() *AuditStore {
 	return &AuditStore{state: domain.AuditDiskState{Version: 1, Records: []domain.AuditRecord{}}}
 }
 
-func OpenAuditStore(_ string) (*AuditStore, error) {
-	return newMemoryAuditStore(), nil
-}
 func (s *AuditStore) Append(record domain.AuditRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -42,7 +40,7 @@ func (s *AuditStore) Append(record domain.AuditRecord) error {
 	return s.persistLocked()
 }
 
-func (s *AuditStore) List(limit int) []domain.AuditRecord {
+func (s *AuditStore) ListAudit(limit int) []domain.AuditRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
@@ -68,12 +66,3 @@ func (s *AuditStore) trimLocked() {
 func (s *AuditStore) persistLocked() error {
 	return nil
 }
-
-// ListAudit implements AuditRepository without colliding with DeliveryRepository.List
-// on the shared PostgreSQL implementation.
-func (s *AuditStore) ListAudit(limit int) []domain.AuditRecord {
-	return s.List(limit)
-}
-
-// NewAuditStore creates an isolated in-memory audit repository.
-func NewAuditStore() *AuditStore { return newMemoryAuditStore() }

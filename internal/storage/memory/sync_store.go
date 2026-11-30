@@ -15,10 +15,8 @@ type SettingsSyncStore struct {
 	state domain.SettingsSyncDiskState
 }
 
-func OpenSettingsSyncStore(_ string) (*SettingsSyncStore, error) {
-	return newMemorySettingsSyncStore(), nil
-}
-func newMemorySettingsSyncStore() *SettingsSyncStore {
+// NewSettingsSyncStore creates an isolated in-memory settings repository.
+func NewSettingsSyncStore() *SettingsSyncStore {
 	return &SettingsSyncStore{
 		state: domain.SettingsSyncDiskState{
 			Version: 1,
@@ -166,6 +164,3 @@ func cloneSettingsSyncSnapshot(snapshot domain.SettingsSyncSnapshot) domain.Sett
 	snapshot.Payload = append(json.RawMessage(nil), snapshot.Payload...)
 	return snapshot
 }
-
-// NewSettingsSyncStore creates an isolated in-memory settings repository.
-func NewSettingsSyncStore() *SettingsSyncStore { return newMemorySettingsSyncStore() }
