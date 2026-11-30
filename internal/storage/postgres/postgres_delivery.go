@@ -166,7 +166,7 @@ func (s *PostgresStorage) MarkSent(id string, sentAt time.Time) error {
 		return fmtDatabase("mark delivery sent", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -192,7 +192,7 @@ func (s *PostgresStorage) MarkFailed(id string, failure error, failedAt time.Tim
 		return fmtDatabase("mark delivery failed", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -211,7 +211,7 @@ func (s *PostgresStorage) AckThrough(installationID, eventID string, ackedAt tim
 		return fmtDatabase("ack deliveries through event", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -226,7 +226,7 @@ func (s *PostgresStorage) Ack(installationID, eventID string, ackedAt time.Time)
 		return fmtDatabase("ack delivery", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -373,7 +373,7 @@ func (s *PostgresStorage) CompleteEventSub(messageID string, completedAt time.Ti
 			return fmtDatabase("check completed EventSub record", err)
 		}
 		if !seen {
-			return ErrNotFound
+			return ErrRegistrationNotFound
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -406,7 +406,7 @@ func (s *PostgresStorage) MarkEventSubFailed(messageID string, failure error, fa
 		return fmtDatabase("mark EventSub inbox failed", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	return nil
 }
@@ -423,7 +423,7 @@ func (s *PostgresStorage) RetryEventSub(messageID string, now time.Time) error {
 		return fmtDatabase("retry EventSub inbox record", err)
 	}
 	if command.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	return nil
 }

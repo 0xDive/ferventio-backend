@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,7 +41,7 @@ type PostgresStorage struct {
 	aead cipher.AEAD
 }
 
-func OpenPostgresStorage(ctx context.Context, cfg Config) (*PostgresStorage, error) {
+func OpenPostgresStorage(ctx context.Context, cfg config.Config) (*PostgresStorage, error) {
 	if strings.TrimSpace(cfg.DatabaseURL) == "" {
 		return nil, errors.New("DATABASE_URL is required")
 	}
@@ -89,7 +90,7 @@ func OpenPostgresStorage(ctx context.Context, cfg Config) (*PostgresStorage, err
 }
 
 func newAuthAEAD(base64Key string) (cipher.AEAD, error) {
-	key, err := DecodeAuthKey(base64Key)
+	key, err := config.DecodeAuthKey(base64Key)
 	if err != nil {
 		return nil, err
 	}

@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	. "github.com/0xDive/ferventio-backend/internal/domain"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	. "github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
@@ -19,7 +21,7 @@ func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	storage, err := OpenPostgresStorage(ctx, Config{
+	storage, err := OpenPostgresStorage(ctx, config.Config{
 		DatabaseURL:             databaseURL,
 		DatabaseMaxConns:        4,
 		DatabaseMinConns:        1,
@@ -54,7 +56,7 @@ func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
 		t.Fatalf("upsert registration: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := storage.Delete(installationID, secret); err != nil && !errors.Is(err, ErrNotFound) {
+		if err := storage.Delete(installationID, secret); err != nil && !errors.Is(err, ErrRegistrationNotFound) {
 			t.Errorf("clean registration: %v", err)
 		}
 	})
@@ -76,8 +78,8 @@ func TestPostgresStorageRegistrationRoundTrip(t *testing.T) {
 	if got := loaded.NotificationChannelMutedUntilEpochMillis["123"]; got != 12345 {
 		t.Fatalf("unexpected notification channel mute: %#v", loaded.NotificationChannelMutedUntilEpochMillis)
 	}
-	if _, err := storage.Authenticate(installationID, "wrong-secret"); !errors.Is(err, ErrSecretMismatch) {
-		t.Fatalf("wrong secret error = %v, want ErrSecretMismatch", err)
+	if _, err := storage.Authenticate(installationID, "wrong-secret"); !errors.Is(err, ErrDeviceSecretMismatch) {
+		t.Fatalf("wrong secret error = %v, want ErrDeviceSecretMismatch", err)
 	}
 	if err := storage.Ping(ctx); err != nil {
 		t.Fatalf("ping PostgreSQL: %v", err)
@@ -91,7 +93,7 @@ func TestPostgresSettingsFirstWriteSerializes(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	storage, err := OpenPostgresStorage(ctx, Config{
+	storage, err := OpenPostgresStorage(ctx, config.Config{
 		DatabaseURL:             databaseURL,
 		DatabaseMaxConns:        4,
 		DatabaseMinConns:        1,
@@ -159,7 +161,7 @@ func TestPostgresCreateSessionRejectsSecretReplacement(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	storage, err := OpenPostgresStorage(ctx, Config{
+	storage, err := OpenPostgresStorage(ctx, config.Config{
 		DatabaseURL:             databaseURL,
 		DatabaseMaxConns:        4,
 		DatabaseMinConns:        1,

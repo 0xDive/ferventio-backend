@@ -3,11 +3,12 @@ package postgres
 import (
 	"context"
 	"errors"
-	. "github.com/0xDive/ferventio-backend/internal/domain"
 	"sort"
 	"strings"
 	"time"
 
+	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -45,7 +46,7 @@ func (s *PostgresStorage) PutPending(state string, record PendingAuthRecord) err
         INSERT INTO auth_pending (
             state_hash, installation_id, device_hash, app_callback_uri, created_at, expires_at
         ) VALUES ($1,$2,$3,$4,$5,$6)`,
-		HashSecret(state), record.InstallationID, record.DeviceHash, record.AppCallbackURI,
+		security.HashSecret(state), record.InstallationID, record.DeviceHash, record.AppCallbackURI,
 		record.CreatedAt, record.ExpiresAt,
 	)
 	if err != nil {
@@ -59,7 +60,7 @@ func (s *PostgresStorage) GetPending(state string) (PendingAuthRecord, error) {
 	defer cancel()
 	record, err := scanPendingAuth(s.pool.QueryRow(ctx, `
         SELECT installation_id, device_hash, app_callback_uri, created_at, expires_at
-        FROM auth_pending WHERE state_hash = $1`, HashSecret(state)))
+        FROM auth_pending WHERE state_hash = $1`, security.HashSecret(state)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PendingAuthRecord{}, ErrAuthNotFound
 	}
@@ -78,7 +79,7 @@ func (s *PostgresStorage) ConsumePending(state string) (PendingAuthRecord, error
 	record, err := scanPendingAuth(s.pool.QueryRow(ctx, `
         DELETE FROM auth_pending WHERE state_hash = $1
         RETURNING installation_id, device_hash, app_callback_uri, created_at, expires_at`,
-		HashSecret(state),
+		security.HashSecret(state),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PendingAuthRecord{}, ErrAuthNotFound
@@ -116,7 +117,7 @@ func (s *PostgresStorage) ConsumeHandoff(code, installationID, deviceSecret, sta
 	defer func() { _ = tx.Rollback(ctx) }()
 	record, err := scanAuthHandoff(tx.QueryRow(ctx, `
         SELECT credential_id, installation_id, device_hash, app_callback_uri, state_hash, created_at, expires_at
-        FROM auth_handoffs WHERE code_hash = $1 FOR UPDATE`, HashSecret(code)))
+        FROM auth_handoffs WHERE code_hash = $1 FOR UPDATE`, security.HashSecret(code)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AuthHandoffRecord{}, ErrAuthNotFound
 	}
@@ -124,19 +125,19 @@ func (s *PostgresStorage) ConsumeHandoff(code, installationID, deviceSecret, sta
 		return AuthHandoffRecord{}, fmtDatabase("load auth handoff", err)
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
-		_, _ = tx.Exec(ctx, "DELETE FROM auth_handoffs WHERE code_hash = $1", HashSecret(code))
+		_, _ = tx.Exec(ctx, "DELETE FROM auth_handoffs WHERE code_hash = $1", security.HashSecret(code))
 		if err := tx.Commit(ctx); err != nil {
 			return AuthHandoffRecord{}, fmtDatabase("commit expired handoff delete", err)
 		}
 		return AuthHandoffRecord{}, ErrAuthExpired
 	}
-	if record.InstallationID != installationID || !SecureHashEqual(record.DeviceHash, HashSecret(deviceSecret)) {
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
 		return AuthHandoffRecord{}, ErrAuthDeviceMismatch
 	}
-	if !SecureHashEqual(record.StateHash, HashSecret(state)) {
+	if !security.EqualHash(record.StateHash, security.HashSecret(state)) {
 		return AuthHandoffRecord{}, ErrAuthStateMismatch
 	}
-	if _, err := tx.Exec(ctx, "DELETE FROM auth_handoffs WHERE code_hash = $1", HashSecret(code)); err != nil {
+	if _, err := tx.Exec(ctx, "DELETE FROM auth_handoffs WHERE code_hash = $1", security.HashSecret(code)); err != nil {
 		return AuthHandoffRecord{}, fmtDatabase("delete consumed handoff", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -176,11 +177,11 @@ func (s *PostgresStorage) PutCredentialAndHandoff(
 }
 
 func (s *PostgresStorage) putCredential(ctx context.Context, query databaseExecutor, credential AuthCredential) error {
-	access, err := SealAuthValue(s.aead, credential.ID+":access", credential.AccessToken)
+	access, err := security.Seal(s.aead, credential.ID+":access", credential.AccessToken)
 	if err != nil {
 		return err
 	}
-	refresh, err := SealAuthValue(s.aead, credential.ID+":refresh", credential.RefreshToken)
+	refresh, err := security.Seal(s.aead, credential.ID+":refresh", credential.RefreshToken)
 	if err != nil {
 		return err
 	}
@@ -241,7 +242,7 @@ func (s *PostgresStorage) putHandoffTx(
             code_hash, credential_id, installation_id, device_hash,
             app_callback_uri, state_hash, created_at, expires_at
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		HashSecret(code), record.CredentialID, record.InstallationID, record.DeviceHash,
+		security.HashSecret(code), record.CredentialID, record.InstallationID, record.DeviceHash,
 		record.AppCallbackURI, record.StateHash, record.CreatedAt, record.ExpiresAt,
 	)
 	if err != nil {
@@ -269,7 +270,7 @@ func (s *PostgresStorage) CredentialForInstallation(installationID, deviceSecret
           AND session.device_hash = $2
           AND session.expires_at > $3
         ORDER BY session.expires_at DESC
-        LIMIT 1`, installationID, HashSecret(deviceSecret), time.Now().UTC()))
+        LIMIT 1`, installationID, security.HashSecret(deviceSecret), time.Now().UTC()))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AuthCredential{}, ErrAuthNotFound
 	}
@@ -299,7 +300,7 @@ func (s *PostgresStorage) CreateSession(
 		return "", time.Time{}, ErrAuthNotFound
 	}
 	now := time.Now().UTC()
-	expectedDeviceHash := HashSecret(deviceSecret)
+	expectedDeviceHash := security.HashSecret(deviceSecret)
 	if _, err := tx.Exec(ctx, "DELETE FROM auth_sessions WHERE expires_at < $1", now); err != nil {
 		return "", time.Time{}, fmtDatabase("clean expired auth sessions", err)
 	}
@@ -309,7 +310,7 @@ func (s *PostgresStorage) CreateSession(
 		installationID,
 	).Scan(&existingDeviceHash)
 	switch {
-	case err == nil && !SecureHashEqual(existingDeviceHash, expectedDeviceHash):
+	case err == nil && !security.EqualHash(existingDeviceHash, expectedDeviceHash):
 		return "", time.Time{}, ErrAuthDeviceMismatch
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return "", time.Time{}, fmtDatabase("load existing installation session", err)
@@ -327,7 +328,7 @@ func (s *PostgresStorage) CreateSession(
 	if count >= MaxAuthSessions {
 		return "", time.Time{}, ErrAuthCapacity
 	}
-	token, err := RandomToken("fsv1_", 32)
+	token, err := security.RandomToken("fsv1_", 32)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -336,7 +337,7 @@ func (s *PostgresStorage) CreateSession(
         INSERT INTO auth_sessions (
             token_hash, credential_id, installation_id, device_hash, created_at, expires_at
         ) VALUES ($1,$2,$3,$4,$5,$6)`,
-		HashSecret(token), credentialID, installationID, expectedDeviceHash, now, expiresAt,
+		security.HashSecret(token), credentialID, installationID, expectedDeviceHash, now, expiresAt,
 	)
 	if err != nil {
 		return "", time.Time{}, fmtDatabase("insert auth session", err)
@@ -363,7 +364,7 @@ func (s *PostgresStorage) ResolveSession(
 		return AuthSessionRecord{}, fmtDatabase("begin resolve auth session", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tokenHash := HashSecret(token)
+	tokenHash := security.HashSecret(token)
 	record, err := scanAuthSession(tx.QueryRow(ctx, `
         SELECT credential_id, installation_id, device_hash, created_at, expires_at
         FROM auth_sessions WHERE token_hash = $1 FOR UPDATE`, tokenHash))
@@ -386,7 +387,7 @@ func (s *PostgresStorage) ResolveSession(
 		}
 		return AuthSessionRecord{}, ErrAuthExpired
 	}
-	if record.InstallationID != installationID || !SecureHashEqual(record.DeviceHash, HashSecret(deviceSecret)) {
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
 		return AuthSessionRecord{}, ErrAuthDeviceMismatch
 	}
 	if renewTTL > 0 && record.ExpiresAt.Before(now.Add(renewTTL/2)) {
@@ -413,7 +414,7 @@ func (s *PostgresStorage) SessionAccount(token, installationID, deviceSecret str
         SELECT c.user_id, session.installation_id, session.device_hash, session.expires_at
         FROM auth_sessions session
         JOIN auth_credentials c ON c.id = session.credential_id
-        WHERE session.token_hash = $1`, HashSecret(token),
+        WHERE session.token_hash = $1`, security.HashSecret(token),
 	).Scan(&userID, &storedInstallationID, &deviceHash, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, ErrAuthNotFound
@@ -421,7 +422,7 @@ func (s *PostgresStorage) SessionAccount(token, installationID, deviceSecret str
 	if err != nil {
 		return "", false, fmtDatabase("resolve session account", err)
 	}
-	if storedInstallationID != installationID || !SecureHashEqual(deviceHash, HashSecret(deviceSecret)) {
+	if storedInstallationID != installationID || !security.EqualHash(deviceHash, security.HashSecret(deviceSecret)) {
 		return "", false, ErrAuthDeviceMismatch
 	}
 	if strings.TrimSpace(userID) == "" {
@@ -438,7 +439,7 @@ func (s *PostgresStorage) DeleteSession(token, installationID, deviceSecret stri
 		return fmtDatabase("begin delete auth session", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tokenHash := HashSecret(token)
+	tokenHash := security.HashSecret(token)
 	record, err := scanAuthSession(tx.QueryRow(ctx, `
         SELECT credential_id, installation_id, device_hash, created_at, expires_at
         FROM auth_sessions WHERE token_hash = $1 FOR UPDATE`, tokenHash))
@@ -448,7 +449,7 @@ func (s *PostgresStorage) DeleteSession(token, installationID, deviceSecret stri
 	if err != nil {
 		return fmtDatabase("load auth session for delete", err)
 	}
-	if record.InstallationID != installationID || !SecureHashEqual(record.DeviceHash, HashSecret(deviceSecret)) {
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
 		return ErrAuthDeviceMismatch
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM auth_sessions WHERE token_hash = $1", tokenHash); err != nil {
@@ -474,14 +475,14 @@ func (s *PostgresStorage) InstallationBinding(installationID, deviceSecret strin
 	}
 	defer rows.Close()
 	found := false
-	expected := HashSecret(deviceSecret)
+	expected := security.HashSecret(deviceSecret)
 	for rows.Next() {
 		found = true
 		var deviceHash string
 		if err := rows.Scan(&deviceHash); err != nil {
 			return false, fmtDatabase("scan installation auth binding", err)
 		}
-		if SecureHashEqual(deviceHash, expected) {
+		if security.EqualHash(deviceHash, expected) {
 			return true, nil
 		}
 	}
@@ -513,7 +514,7 @@ func (s *PostgresStorage) RevokeInstallation(installationID, deviceSecret string
 	if err != nil {
 		return 0, fmtDatabase("lock installation auth artifacts", err)
 	}
-	expected := HashSecret(deviceSecret)
+	expected := security.HashSecret(deviceSecret)
 	found := false
 	for rows.Next() {
 		found = true
@@ -522,7 +523,7 @@ func (s *PostgresStorage) RevokeInstallation(installationID, deviceSecret string
 			rows.Close()
 			return 0, fmtDatabase("scan installation auth artifact", err)
 		}
-		if !SecureHashEqual(deviceHash, expected) {
+		if !security.EqualHash(deviceHash, expected) {
 			rows.Close()
 			return 0, ErrAuthDeviceMismatch
 		}
@@ -741,11 +742,11 @@ func (s *PostgresStorage) scanCredential(scanner databaseScanner) (AuthCredentia
 	if err != nil {
 		return AuthCredential{}, fmtDatabase("scan auth credential", err)
 	}
-	access, err := OpenAuthValue(s.aead, record.ID+":access", record.AccessToken)
+	access, err := security.Open(s.aead, record.ID+":access", record.AccessToken)
 	if err != nil {
 		return AuthCredential{}, err
 	}
-	refresh, err := OpenAuthValue(s.aead, record.ID+":refresh", record.RefreshToken)
+	refresh, err := security.Open(s.aead, record.ID+":refresh", record.RefreshToken)
 	if err != nil {
 		return AuthCredential{}, err
 	}

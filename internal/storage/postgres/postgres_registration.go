@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -20,7 +21,7 @@ const registrationColumns = `
 
 func (s *PostgresStorage) Upsert(registration Registration) error {
 	if strings.TrimSpace(registration.InstallationID) == "" || registration.DeviceSecret == "" {
-		return ErrSecretMismatch
+		return ErrDeviceSecretMismatch
 	}
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
@@ -36,13 +37,13 @@ func (s *PostgresStorage) Upsert(registration Registration) error {
 		registration.InstallationID,
 	).Scan(&existingHash)
 	switch {
-	case err == nil && !SecureHashEqual(existingHash, HashSecret(registration.DeviceSecret)):
-		return ErrSecretMismatch
+	case err == nil && !security.EqualHash(existingHash, security.HashSecret(registration.DeviceSecret)):
+		return ErrDeviceSecretMismatch
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return fmtDatabase("load registration for upsert", err)
 	}
 
-	registration.DeviceSecretHash = HashSecret(registration.DeviceSecret)
+	registration.DeviceSecretHash = security.HashSecret(registration.DeviceSecret)
 	registration.DeviceSecret = ""
 	_, err = tx.Exec(ctx, `
         INSERT INTO push_registrations (
@@ -140,7 +141,7 @@ func (s *PostgresStorage) Get(installationID string) (Registration, error) {
 		installationID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Registration{}, ErrNotFound
+		return Registration{}, ErrRegistrationNotFound
 	}
 	if err != nil {
 		return Registration{}, fmtDatabase("get registration", err)
@@ -156,13 +157,13 @@ func (s *PostgresStorage) Authenticate(installationID, deviceSecret string) (Reg
 		installationID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Registration{}, ErrNotFound
+		return Registration{}, ErrRegistrationNotFound
 	}
 	if err != nil {
 		return Registration{}, fmtDatabase("authenticate registration", err)
 	}
-	if !SecureHashEqual(registration.DeviceSecretHash, HashSecret(deviceSecret)) {
-		return Registration{}, ErrSecretMismatch
+	if !security.EqualHash(registration.DeviceSecretHash, security.HashSecret(deviceSecret)) {
+		return Registration{}, ErrDeviceSecretMismatch
 	}
 	return publicRegistration(registration), nil
 }
@@ -176,13 +177,13 @@ func (s *PostgresStorage) Delete(installationID, deviceSecret string) error {
 		installationID,
 	).Scan(&secretHash)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	if err != nil {
 		return fmtDatabase("load registration for delete", err)
 	}
-	if !SecureHashEqual(secretHash, HashSecret(deviceSecret)) {
-		return ErrSecretMismatch
+	if !security.EqualHash(secretHash, security.HashSecret(deviceSecret)) {
+		return ErrDeviceSecretMismatch
 	}
 	tag, err := s.pool.Exec(ctx,
 		"DELETE FROM push_registrations WHERE installation_id = $1 AND device_secret_hash = $2",
@@ -192,7 +193,7 @@ func (s *PostgresStorage) Delete(installationID, deviceSecret string) error {
 		return fmtDatabase("delete registration", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRegistrationNotFound
 	}
 	return nil
 }

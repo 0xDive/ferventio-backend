@@ -1,10 +1,12 @@
 package postgres
 
 import (
-	. "github.com/0xDive/ferventio-backend/internal/domain"
 	"log/slog"
 	"strings"
 	"time"
+
+	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 func (s *PostgresStorage) Append(record AuditRecord) error {
@@ -16,7 +18,7 @@ func (s *PostgresStorage) Append(record AuditRecord) error {
 	record.EventID = truncateAuditText(record.EventID, 256)
 	record.Detail = truncateAuditText(record.Detail, 1_000)
 	if record.ID == "" {
-		value, err := RandomToken("audit_", 12)
+		value, err := security.RandomToken("audit_", 12)
 		if err != nil {
 			return err
 		}

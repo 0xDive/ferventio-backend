@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	. "github.com/0xDive/ferventio-backend/internal/domain"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	. "github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 // LegacyImportReport summarizes a one-time import from the pre-PostgreSQL backend.
@@ -79,7 +81,7 @@ func importLegacyRegistrations(ctx context.Context, tx databaseExecutor, path st
 			registration.InstallationID = key
 		}
 		if registration.DeviceSecretHash == "" && registration.DeviceSecret != "" {
-			registration.DeviceSecretHash = HashSecret(registration.DeviceSecret)
+			registration.DeviceSecretHash = security.HashSecret(registration.DeviceSecret)
 		}
 		if registration.DeviceSecretHash == "" {
 			return fmt.Errorf("legacy registration %q has no device secret", registration.InstallationID)
@@ -141,10 +143,10 @@ func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *Postgre
 		if record.ID == "" {
 			record.ID = id
 		}
-		if _, err := OpenAuthValue(storage.aead, record.ID+":access", record.AccessToken); err != nil {
+		if _, err := security.Open(storage.aead, record.ID+":access", record.AccessToken); err != nil {
 			return fmt.Errorf("validate legacy credential %q: %w", record.ID, err)
 		}
-		if _, err := OpenAuthValue(storage.aead, record.ID+":refresh", record.RefreshToken); err != nil {
+		if _, err := security.Open(storage.aead, record.ID+":refresh", record.RefreshToken); err != nil {
 			return fmt.Errorf("validate legacy credential %q: %w", record.ID, err)
 		}
 		_, err := tx.Exec(ctx, `
@@ -334,7 +336,7 @@ func importLegacyAudit(ctx context.Context, tx databaseExecutor, path string, re
 	}
 	for _, record := range state.Records {
 		if record.ID == "" {
-			record.ID, err = RandomToken("audit_", 12)
+			record.ID, err = security.RandomToken("audit_", 12)
 			if err != nil {
 				return err
 			}
