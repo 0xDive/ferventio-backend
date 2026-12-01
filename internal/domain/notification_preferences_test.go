@@ -38,7 +38,6 @@ func TestNormalizeNotificationChannelMutesKeepsOnlyRegisteredPositiveValues(t *t
 	}
 }
 
-
 func TestNormalizeNotificationPreferencesPreservesClientContract(t *testing.T) {
 	r := Registration{
 		ChannelIDs:          []string{" Channel-1 ", "channel-1", "channel-2", strings.Repeat("x", 65)},
