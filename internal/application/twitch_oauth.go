@@ -153,7 +153,7 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 			credential.AccessExpiresAt = now.Add(time.Duration(validation.ExpiresIn) * time.Second)
 			credential.LastValidatedAt = now
 			credential.UpdatedAt = now
-			if err := c.store.PutCredential(credential); err != nil {
+			if err := c.store.UpdateCredential(credential); err != nil {
 				return domain.AuthCredential{}, err
 			}
 		}
@@ -180,7 +180,7 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 		credential.AccessExpiresAt = now.Add(time.Duration(minPositiveInt64(refreshed.ExpiresIn, validation.ExpiresIn)) * time.Second)
 		credential.LastValidatedAt = now
 		credential.UpdatedAt = now
-		if err := c.store.PutCredential(credential); err != nil {
+		if err := c.store.UpdateCredential(credential); err != nil {
 			return domain.AuthCredential{}, err
 		}
 	}

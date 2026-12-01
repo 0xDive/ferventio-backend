@@ -138,6 +138,18 @@ func (s *AuthStore) PutCredential(credential domain.AuthCredential) error {
 	return s.setCredentialLocked(credential)
 }
 
+// UpdateCredential preserves the existing credential identity and cannot
+// resurrect an authorization deleted while a refresh was in flight.
+func (s *AuthStore) UpdateCredential(credential domain.AuthCredential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.state.Credentials[credential.ID]
+	if !ok || existing.ClientID != credential.ClientID || existing.UserID != credential.UserID {
+		return domain.ErrAuthNotFound
+	}
+	return s.setCredentialLocked(credential)
+}
+
 func (s *AuthStore) PutCredentialAndHandoff(
 	credential domain.AuthCredential,
 	code string,

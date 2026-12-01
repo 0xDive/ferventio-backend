@@ -262,3 +262,56 @@ func checkAuthRevocationValidation(t *testing.T, store domain.AuthRepository, in
 		t.Fatalf("revoked session survived: %v", err)
 	}
 }
+
+func TestCredentialUpdateRepositoryContract(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		store, err := memory.NewAuthStore(contractAuthKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkCredentialUpdate(t, store, contractCredential("refresh-contract"))
+	})
+	t.Run("postgres", func(t *testing.T) {
+		store := openIntegrationStorage(t, contractAuthKey())
+		credential := contractCredential(fmt.Sprintf("refresh-contract-%d", time.Now().UnixNano()))
+		cleanupAuthFixture(t, store, "", credential.ID)
+		checkCredentialUpdate(t, store, credential)
+	})
+}
+
+func checkCredentialUpdate(t *testing.T, store domain.AuthRepository, credential domain.AuthCredential) {
+	t.Helper()
+	if err := store.UpdateCredential(credential); !errors.Is(err, domain.ErrAuthNotFound) {
+		t.Fatalf("update created a missing credential: %v", err)
+	}
+	if err := store.PutCredential(credential); err != nil {
+		t.Fatal(err)
+	}
+	rotated := credential
+	rotated.AccessToken = "rotated-access"
+	rotated.RefreshToken = "rotated-refresh"
+	rotated.Login = "new-login"
+	rotated.UpdatedAt = time.Now().UTC()
+	if err := store.UpdateCredential(rotated); err != nil {
+		t.Fatal(err)
+	}
+	wrongOwner := rotated
+	wrongOwner.UserID = "another-user"
+	if err := store.UpdateCredential(wrongOwner); !errors.Is(err, domain.ErrAuthNotFound) {
+		t.Fatalf("update changed credential ownership: %v", err)
+	}
+	loaded, err := store.GetCredential(credential.ID)
+	if err != nil || loaded.UserID != credential.UserID || loaded.AccessToken != rotated.AccessToken ||
+		loaded.RefreshToken != rotated.RefreshToken || loaded.Login != rotated.Login {
+		t.Fatalf("credential update failed or changed identity: %v", err)
+	}
+	if err := store.DeleteCredentialIfUnused(credential.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateCredential(rotated); !errors.Is(err, domain.ErrAuthNotFound) {
+		t.Fatalf("late refresh restored deleted credential: %v", err)
+	}
+	if _, err := store.GetCredential(credential.ID); !errors.Is(err, domain.ErrAuthNotFound) {
+		t.Fatalf("deleted credential reappeared: %v", err)
+	}
+}

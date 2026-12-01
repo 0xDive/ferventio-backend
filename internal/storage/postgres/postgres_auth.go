@@ -152,6 +152,31 @@ func (s *PostgresStorage) PutCredential(credential domain.AuthCredential) error 
 	return s.putCredential(ctx, s.pool, credential)
 }
 
+// UpdateCredential is the refresh/validation write path. An in-flight
+// Twitch request must not recreate a credential deleted by revocation.
+func (s *PostgresStorage) UpdateCredential(credential domain.AuthCredential) error {
+	ctx, cancel := databaseTimeoutContext()
+	defer cancel()
+	args, err := s.credentialWriteArgs(credential)
+	if err != nil {
+		return err
+	}
+	command, err := s.pool.Exec(ctx, `
+        UPDATE auth_credentials SET
+            login = $4, scopes = $5,
+            access_nonce = $6, access_ciphertext = $7,
+            refresh_nonce = $8, refresh_ciphertext = $9,
+            access_expires_at = $10, last_validated_at = $11, updated_at = $12
+        WHERE id = $1 AND client_id = $2 AND user_id = $3`, args...)
+	if err != nil {
+		return fmtDatabase("update auth credential", err)
+	}
+	if command.RowsAffected() == 0 {
+		return domain.ErrAuthNotFound
+	}
+	return nil
+}
+
 func (s *PostgresStorage) PutCredentialAndHandoff(
 	credential domain.AuthCredential,
 	code string,
@@ -177,11 +202,7 @@ func (s *PostgresStorage) PutCredentialAndHandoff(
 }
 
 func (s *PostgresStorage) putCredential(ctx context.Context, query databaseExecutor, credential domain.AuthCredential) error {
-	access, err := security.Seal(s.aead, credential.ID+":access", credential.AccessToken)
-	if err != nil {
-		return err
-	}
-	refresh, err := security.Seal(s.aead, credential.ID+":refresh", credential.RefreshToken)
+	args, err := s.credentialWriteArgs(credential)
 	if err != nil {
 		return err
 	}
@@ -203,15 +224,29 @@ func (s *PostgresStorage) putCredential(ctx context.Context, query databaseExecu
             access_expires_at = EXCLUDED.access_expires_at,
             last_validated_at = EXCLUDED.last_validated_at,
             updated_at = EXCLUDED.updated_at`,
-		credential.ID, credential.ClientID, credential.UserID, credential.Login,
-		nonNilStrings(credential.Scopes), access.Nonce, access.Ciphertext,
-		refresh.Nonce, refresh.Ciphertext, credential.AccessExpiresAt,
-		credential.LastValidatedAt, credential.UpdatedAt,
+		args...,
 	)
 	if err != nil {
 		return fmtDatabase("upsert auth credential", err)
 	}
 	return nil
+}
+
+func (s *PostgresStorage) credentialWriteArgs(credential domain.AuthCredential) ([]any, error) {
+	access, err := security.Seal(s.aead, credential.ID+":access", credential.AccessToken)
+	if err != nil {
+		return nil, err
+	}
+	refresh, err := security.Seal(s.aead, credential.ID+":refresh", credential.RefreshToken)
+	if err != nil {
+		return nil, err
+	}
+	return []any{
+		credential.ID, credential.ClientID, credential.UserID, credential.Login,
+		nonNilStrings(credential.Scopes), access.Nonce, access.Ciphertext,
+		refresh.Nonce, refresh.Ciphertext, credential.AccessExpiresAt,
+		credential.LastValidatedAt, credential.UpdatedAt,
+	}, nil
 }
 
 func (s *PostgresStorage) putHandoffTx(

@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -269,5 +270,80 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	}
 	if credential.AccessToken != "access-reserved" || credential.RefreshToken != "refresh-reserved" {
 		t.Fatalf("unexpected refreshed credential: %+v", credential)
+	}
+}
+
+func TestTwitchOAuthRefreshCannotResurrectRevokedCredential(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	continueRefresh := make(chan struct{})
+	twitch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			close(refreshStarted)
+			<-continueRefresh
+			writeJSON(w, http.StatusOK, map[string]any{
+				"access_token": "rotated-access", "refresh_token": "rotated-refresh", "expires_in": 3600,
+			})
+		case "/oauth2/validate":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"client_id": "client", "user_id": "user", "login": "tester", "expires_in": 3500,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer twitch.Close()
+	defer func() {
+		select {
+		case <-continueRefresh:
+		default:
+			close(continueRefresh)
+		}
+	}()
+	store, err := memory.NewAuthStore(testAuthKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	credential := domain.AuthCredential{
+		ID: "credential", ClientID: "client", UserID: "user", Login: "tester",
+		AccessToken: "access", RefreshToken: "refresh", AccessExpiresAt: now.Add(-time.Minute),
+		LastValidatedAt: now, UpdatedAt: now,
+	}
+	if err := store.PutCredential(credential); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CreateSession(credential.ID, "device", "device-secret", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	client := &twitchOAuthClient{
+		cfg:   config.Config{TwitchClientID: "client", TwitchIDBaseURL: twitch.URL},
+		store: store,
+		http:  twitch.Client(),
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.lease(context.Background(), credential.ID, false)
+		result <- err
+	}()
+	select {
+	case <-refreshStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+	if _, err := store.RevokeInstallation("device", "device-secret"); err != nil {
+		t.Fatal(err)
+	}
+	close(continueRefresh)
+	select {
+	case err := <-result:
+		if !errors.Is(err, domain.ErrAuthNotFound) {
+			t.Fatalf("late refresh must fail: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not finish")
+	}
+	if _, err := store.GetCredential(credential.ID); !errors.Is(err, domain.ErrAuthNotFound) {
+		t.Fatalf("revoked credential was recreated: %v", err)
 	}
 }

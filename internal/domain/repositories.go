@@ -20,7 +20,14 @@ type RegistrationRepository interface {
 	DeleteForAccount(userID string, installationIDs []string) ([]string, error)
 }
 
+// CredentialRefreshRepository updates an existing authorization, never creates one.
+type CredentialRefreshRepository interface {
+	GetCredential(id string) (AuthCredential, error)
+	UpdateCredential(credential AuthCredential) error
+}
+
 type AuthRepository interface {
+	CredentialRefreshRepository
 	PutPending(state string, record PendingAuthRecord) error
 	GetPending(state string) (PendingAuthRecord, error)
 	ConsumePending(state string) (PendingAuthRecord, error)
@@ -28,7 +35,6 @@ type AuthRepository interface {
 	ConsumeHandoff(code, installationID, deviceSecret, state string) (AuthHandoffRecord, error)
 	PutCredential(credential AuthCredential) error
 	PutCredentialAndHandoff(credential AuthCredential, code string, record AuthHandoffRecord) error
-	GetCredential(id string) (AuthCredential, error)
 	CredentialForInstallation(installationID, deviceSecret string) (AuthCredential, error)
 	CreateSession(credentialID, installationID, deviceSecret string, ttl time.Duration) (string, time.Time, error)
 	ResolveSession(token, installationID, deviceSecret string, renewTTL time.Duration) (AuthSessionRecord, error)
