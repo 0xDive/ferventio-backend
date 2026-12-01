@@ -14,3 +14,11 @@ func TestSettingsReadErrorsAreNotEmptyResults(t *testing.T) {
 		t.Fatalf("closed database history: %+v err=%v", history, err)
 	}
 }
+
+func TestRegistrationListFailureIsNotAnEmptySnapshot(t *testing.T) {
+	store := openIntegrationStorage(t, "")
+	store.Close()
+	if registrations, err := store.List(); err == nil || len(registrations) != 0 {
+		t.Fatalf("closed database list: %+v err=%v", registrations, err)
+	}
+}

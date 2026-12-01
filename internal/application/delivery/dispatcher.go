@@ -21,7 +21,7 @@ type Sender interface {
 
 type RegistrationReader interface {
 	Get(installationID string) (domain.Registration, error)
-	List() []domain.Registration
+	List() ([]domain.Registration, error)
 }
 
 type Dispatcher struct {
@@ -212,7 +212,11 @@ func (d *Dispatcher) Flush(installationID string) {
 }
 
 func (d *Dispatcher) flushPendingInstallations(ctx context.Context) {
-	registrations := d.registrations.List()
+	registrations, err := d.registrations.List()
+	if err != nil {
+		d.audit(domain.AuditRecord{Action: "push.delivery.scan", Status: "failed", Detail: err.Error()})
+		return
+	}
 	workerCount := min(deliveryWorkerConcurrency, len(registrations))
 	if workerCount == 0 {
 		return

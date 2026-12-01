@@ -124,7 +124,12 @@ func (s *Server) RunUserChatEventSub(ctx context.Context) {
 	defer manager.stopAll()
 
 	reconcile := func() {
-		started, stopped := manager.reconcile(ctx, s.store.List())
+		registrations, err := s.store.List()
+		if err != nil {
+			s.log.Warn("load registrations for user chat reconcile", "error", err)
+			return
+		}
+		started, stopped := manager.reconcile(ctx, registrations)
 		if started > 0 || stopped > 0 {
 			s.log.Info(
 				"user chat EventSub reconciled",

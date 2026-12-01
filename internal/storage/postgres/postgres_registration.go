@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sort"
 	"strings"
 
@@ -114,29 +113,26 @@ func (s *PostgresStorage) Upsert(registration domain.Registration) error {
 	return nil
 }
 
-func (s *PostgresStorage) List() []domain.Registration {
+func (s *PostgresStorage) List() ([]domain.Registration, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	rows, err := s.pool.Query(ctx, "SELECT "+registrationColumns+" FROM push_registrations ORDER BY installation_id")
 	if err != nil {
-		slog.Error("list PostgreSQL registrations", "error", err)
-		return nil
+		return nil, fmtDatabase("list registrations", err)
 	}
 	defer rows.Close()
 	result := make([]domain.Registration, 0)
 	for rows.Next() {
 		registration, err := scanRegistration(rows)
 		if err != nil {
-			slog.Error("scan PostgreSQL registration", "error", err)
-			return nil
+			return nil, fmtDatabase("scan registration", err)
 		}
 		result = append(result, publicRegistration(registration))
 	}
 	if err := rows.Err(); err != nil {
-		slog.Error("iterate PostgreSQL registrations", "error", err)
-		return nil
+		return nil, fmtDatabase("iterate registrations", err)
 	}
-	return result
+	return result, nil
 }
 
 func (s *PostgresStorage) Get(installationID string) (domain.Registration, error) {

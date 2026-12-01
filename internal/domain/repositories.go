@@ -8,7 +8,7 @@ import (
 
 type RegistrationRepository interface {
 	Upsert(Registration) error
-	List() []Registration
+	List() ([]Registration, error)
 	Get(installationID string) (Registration, error)
 	Authenticate(installationID, deviceSecret string) (Registration, error)
 	Delete(installationID, deviceSecret string) error

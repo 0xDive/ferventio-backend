@@ -401,7 +401,14 @@ func (s *Server) adminReconcileEventSub(w http.ResponseWriter, r *http.Request) 
 	if !s.authorizeAdmin(w, r) {
 		return
 	}
-	created, deleted, err := s.eventSub.reconcile(r.Context(), s.store.List())
+	registrations, err := s.store.List()
+	if err != nil {
+		s.log.Error("load registrations for EventSub reconcile", "error", err)
+		s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+		writeError(w, http.StatusServiceUnavailable, "registration store is unavailable")
+		return
+	}
+	created, deleted, err := s.eventSub.reconcile(r.Context(), registrations)
 	if err != nil {
 		s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -466,7 +473,13 @@ func (s *Server) runEventSubReconciler(ctx context.Context) {
 	reconcile := func() {
 		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		created, deleted, err := s.eventSub.reconcile(runCtx, s.store.List())
+		registrations, err := s.store.List()
+		if err != nil {
+			s.log.Warn("load registrations for EventSub reconcile", "error", err)
+			s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+			return
+		}
+		created, deleted, err := s.eventSub.reconcile(runCtx, registrations)
 		if err != nil {
 			s.log.Warn("EventSub reconcile failed", "error", err)
 			s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})

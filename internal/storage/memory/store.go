@@ -40,14 +40,14 @@ func (s *RegistrationStore) Upsert(registration domain.Registration) error {
 	return nil
 }
 
-func (s *RegistrationStore) List() []domain.Registration {
+func (s *RegistrationStore) List() ([]domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]domain.Registration, 0, len(s.registrations))
 	for _, registration := range s.registrations {
 		result = append(result, publicRegistration(registration))
 	}
-	return result
+	return result, nil
 }
 
 func (s *RegistrationStore) Get(installationID string) (domain.Registration, error) {

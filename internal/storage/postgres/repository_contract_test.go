@@ -81,7 +81,11 @@ func checkRegistrationContract(t *testing.T, store domain.RegistrationRepository
 	checkSnapshot(loaded)
 	loaded.ChannelIDs[0] = "changed"
 	found := false
-	for _, listed := range store.List() {
+	registrations, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, listed := range registrations {
 		if listed.InstallationID == id {
 			checkSnapshot(listed)
 			listed.ChannelIDs[0] = "changed"

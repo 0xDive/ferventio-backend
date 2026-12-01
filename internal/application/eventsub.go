@@ -199,7 +199,11 @@ func (s *Server) processEventSubNotification(messageID string, envelope domain.E
 
 	matched := 0
 	var deliveryErrors []error
-	for _, registration := range s.store.List() {
+	registrations, err := s.store.List()
+	if err != nil {
+		return fmt.Errorf("list registrations for EventSub: %w", err)
+	}
+	for _, registration := range registrations {
 		notification, ok := domain.RouteEventSubNotification(
 			messageID,
 			envelope,

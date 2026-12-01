@@ -271,3 +271,51 @@ func TestSubscriptionPlannerUsesRecipientRoleGate(t *testing.T) {
 		}
 	}
 }
+
+type registrationReadFailureStore struct {
+	domain.RegistrationRepository
+	err error
+}
+
+func (s registrationReadFailureStore) List() ([]domain.Registration, error) {
+	return nil, s.err
+}
+
+func TestEventSubRegistrationReadFailureDoesNotReconcile(t *testing.T) {
+	remoteCalls := make(chan struct{}, 10)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remoteCalls <- struct{}{}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer remote.Close()
+	cause := errors.New("registration database unavailable")
+	server := newTestServer(Dependencies{
+		Config: config.Config{
+			AdminToken:          "test-admin",
+			TwitchClientID:      "client",
+			TwitchClientSecret:  "client-secret",
+			TwitchIDBaseURL:     remote.URL,
+			TwitchHelixBaseURL:  remote.URL,
+			EventSubSecret:      "test-secret",
+			EventSubCallbackURL: "https://example.com/v1/eventsub/webhook",
+		},
+		Registrations: registrationReadFailureStore{RegistrationRepository: memory.NewRegistrationStore(), err: cause},
+		Logger:        newDiscardLogger(),
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/admin/eventsub/reconcile", nil)
+	request.Header.Set("Authorization", "Bearer test-admin")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("reconcile status=%d body=%s", response.Code, response.Body.String())
+	}
+	if len(remoteCalls) != 0 {
+		t.Fatal("reconciler contacted Twitch after registration read failure")
+	}
+
+	envelope := domain.EventSubEnvelope{Event: map[string]any{"broadcaster_user_id": "channel"}}
+	envelope.Subscription.Type = "stream.online"
+	if err := server.processEventSubNotification("event", envelope); !errors.Is(err, cause) {
+		t.Fatalf("EventSub processor lost storage error: %v", err)
+	}
+}
