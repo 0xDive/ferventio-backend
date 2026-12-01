@@ -20,12 +20,13 @@ var allowedImports = map[string][]string{
 	"internal/domain":                       {},
 	"internal/config":                       {},
 	"internal/security":                     {"internal/domain"},
-	"internal/application":                  {"internal/application/delivery", "internal/application/eventinbox", "internal/application/eventprocessor", "internal/application/pushsocket", "internal/config", "internal/domain", "internal/security"},
+	"internal/application":                  {"internal/application/delivery", "internal/application/eventinbox", "internal/application/eventprocessor", "internal/application/pushsocket", "internal/application/settingssync", "internal/config", "internal/domain", "internal/security"},
 	"internal/application/delivery":         {"internal/application/internal/keylock", "internal/domain", "internal/security"},
 	"internal/application/eventinbox":       {"internal/domain"},
 	"internal/application/eventprocessor":   {"internal/application/internal/keylock", "internal/domain"},
 	"internal/application/internal/keylock": {},
 	"internal/application/pushsocket":       {"internal/domain", "internal/security"},
+	"internal/application/settingssync":     {"internal/domain"},
 	"internal/push":                         {"internal/config", "internal/domain", "internal/security"},
 	"internal/storage/memory":               {"internal/config", "internal/domain", "internal/security"},
 	"internal/storage/postgres":             {"internal/config", "internal/domain", "internal/security"},
@@ -51,7 +52,7 @@ func importAllowed(source, target string, test bool) bool {
 	if source == target {
 		return true
 	}
-	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/application/eventinbox" || source == "internal/application/delivery" || source == "internal/application/eventprocessor" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
+	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/application/eventinbox" || source == "internal/application/delivery" || source == "internal/application/eventprocessor" || source == "internal/application/settingssync" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
 		return true
 	}
 	for _, allowed := range allowedImports[source] {

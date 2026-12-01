@@ -18,38 +18,6 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
-func TestValidateSettingsSyncPayloadVersions(t *testing.T) {
-	tests := []struct {
-		name        string
-		version     int
-		wantVersion int
-		wantError   bool
-	}{
-		{name: "legacy v1", version: 1, wantVersion: 1},
-		{name: "portable v2", version: 2, wantVersion: 2},
-		{name: "future v3", version: 3, wantError: true},
-		{name: "zero", version: 0, wantError: true},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			payload := validSettingsBackupPayloadVersion(
-				"0.1.0",
-				strings.Repeat("a", 64),
-				"DARK",
-				test.version,
-			)
-			header, err := validateSettingsSyncPayload(payload)
-			if (err != nil) != test.wantError {
-				t.Fatalf("validateSettingsSyncPayload() error = %v, wantError = %v", err, test.wantError)
-			}
-			if err == nil && header.FormatVersion != test.wantVersion {
-				t.Fatalf("FormatVersion = %d, want %d", header.FormatVersion, test.wantVersion)
-			}
-		})
-	}
-}
-
 func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	authStore, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {

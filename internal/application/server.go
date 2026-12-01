@@ -16,6 +16,7 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
 	"github.com/0xDive/ferventio-backend/internal/application/eventprocessor"
 	"github.com/0xDive/ferventio-backend/internal/application/pushsocket"
+	"github.com/0xDive/ferventio-backend/internal/application/settingssync"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
@@ -28,7 +29,7 @@ type Server struct {
 	dispatcher                  *delivery.Dispatcher
 	deliveries                  domain.DeliveryRepository
 	audit                       domain.AuditRepository
-	settingsSync                domain.SettingsSyncRepository
+	settingsSync                *settingssync.Service
 	readiness                   domain.ReadinessChecker
 	socket                      *pushsocket.Handler
 	eventInbox                  *eventinbox.Inbox
@@ -79,7 +80,6 @@ func New(deps Dependencies) *Server {
 		authStore:         deps.Auth,
 		deliveries:        deps.Deliveries,
 		audit:             deps.Audit,
-		settingsSync:      deps.Settings,
 		readiness:         readiness,
 		eventSubReconcile: make(chan struct{}, 1),
 		eventSub:          newEventSubManager(deps.Config),
@@ -107,6 +107,9 @@ func New(deps Dependencies) *Server {
 			burst:     rateLimitAdminBurst(deps.Config),
 		},
 		log: logger,
+	}
+	if deps.Settings != nil {
+		server.settingsSync = settingssync.New(deps.Settings, server.auditRecord)
 	}
 	hub := pushsocket.NewHub()
 	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, hub.SendNotification, server.auditRecord)

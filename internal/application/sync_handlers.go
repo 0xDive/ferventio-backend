@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/settingssync"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
@@ -17,13 +17,6 @@ type settingsSyncPutRequest struct {
 	BaseRevision int64           `json:"baseRevision"`
 	Force        bool            `json:"force,omitempty"`
 	Payload      json.RawMessage `json:"payload"`
-}
-
-type settingsBackupHeader struct {
-	Format        string `json:"format"`
-	FormatVersion int    `json:"formatVersion"`
-	AppVersion    string `json:"appVersion"`
-	ContentHash   string `json:"contentHash"`
 }
 
 func (s *Server) getSettingsSync(w http.ResponseWriter, r *http.Request) {
@@ -51,12 +44,7 @@ func (s *Server) putSettingsSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request settingsSyncPutRequest
-	if err := s.decodeSettingsSyncJSON(w, r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	header, err := validateSettingsSyncPayload(request.Payload)
-	if err != nil {
+	if err := decodeSettingsSyncJSON(w, r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -65,10 +53,13 @@ func (s *Server) putSettingsSync(w http.ResponseWriter, r *http.Request) {
 		session.InstallationID,
 		request.BaseRevision,
 		request.Force,
-		header.AppVersion,
-		header.ContentHash,
 		request.Payload,
 	)
+	var invalid *settingssync.InvalidPayloadError
+	if errors.As(err, &invalid) {
+		writeError(w, http.StatusBadRequest, invalid.Error())
+		return
+	}
 	if errors.Is(err, domain.ErrSettingsSyncConflict) {
 		noStore(w)
 		writeJSON(w, http.StatusConflict, map[string]any{
@@ -82,13 +73,6 @@ func (s *Server) putSettingsSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to save settings snapshot")
 		return
 	}
-	s.auditRecord(domain.AuditRecord{
-		Action:         "settings.sync.put",
-		Status:         "ok",
-		InstallationID: session.InstallationID,
-		UserID:         credential.UserID,
-		Detail:         fmt.Sprintf("revision=%d force=%t", snapshot.Revision, request.Force),
-	})
 	noStore(w)
 	writeJSON(w, http.StatusOK, snapshot)
 }
@@ -98,31 +82,14 @@ func (s *Server) getSettingsSyncHistory(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	type historyEntry struct {
-		Revision                int64     `json:"revision"`
-		UpdatedAt               time.Time `json:"updatedAt"`
-		UpdatedByInstallationID string    `json:"updatedByInstallationId"`
-		AppVersion              string    `json:"appVersion,omitempty"`
-		ContentHash             string    `json:"contentHash"`
-	}
 	history, err := s.settingsSync.History(credential.UserID)
 	if err != nil {
 		s.log.Error("list settings snapshots", "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to load settings history")
 		return
 	}
-	result := make([]historyEntry, 0, len(history))
-	for _, snapshot := range history {
-		result = append(result, historyEntry{
-			Revision:                snapshot.Revision,
-			UpdatedAt:               snapshot.UpdatedAt,
-			UpdatedByInstallationID: snapshot.UpdatedByInstallationID,
-			AppVersion:              snapshot.AppVersion,
-			ContentHash:             snapshot.ContentHash,
-		})
-	}
 	noStore(w)
-	writeJSON(w, http.StatusOK, map[string]any{"data": result})
+	writeJSON(w, http.StatusOK, map[string]any{"data": history})
 }
 
 func (s *Server) restoreSettingsSyncRevision(w http.ResponseWriter, r *http.Request) {
@@ -145,13 +112,6 @@ func (s *Server) restoreSettingsSyncRevision(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "failed to restore settings revision")
 		return
 	}
-	s.auditRecord(domain.AuditRecord{
-		Action:         "settings.sync.restore",
-		Status:         "ok",
-		InstallationID: session.InstallationID,
-		UserID:         credential.UserID,
-		Detail:         fmt.Sprintf("source_revision=%d new_revision=%d", revision, snapshot.Revision),
-	})
 	noStore(w)
 	writeJSON(w, http.StatusOK, snapshot)
 }
@@ -181,8 +141,8 @@ func (s *Server) authorizeSettingsSync(
 	return credential, session, true
 }
 
-func (s *Server) decodeSettingsSyncJSON(w http.ResponseWriter, r *http.Request, target any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxSettingsSyncRequestBytes)
+func decodeSettingsSyncJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, settingssync.MaxRequestBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
@@ -193,38 +153,3 @@ func (s *Server) decodeSettingsSyncJSON(w http.ResponseWriter, r *http.Request, 
 	}
 	return nil
 }
-
-func validateSettingsSyncPayload(payload json.RawMessage) (settingsBackupHeader, error) {
-	if len(payload) == 0 || len(payload) > maxSettingsSyncPayloadBytes || !json.Valid(payload) {
-		return settingsBackupHeader{}, errors.New("invalid settings payload")
-	}
-	var header settingsBackupHeader
-	if err := json.Unmarshal(payload, &header); err != nil {
-		return settingsBackupHeader{}, errors.New("invalid settings backup envelope")
-	}
-	if header.Format != settingsBackupFormat || !isSupportedSettingsBackupVersion(header.FormatVersion) {
-		return settingsBackupHeader{}, errors.New("unsupported settings backup format")
-	}
-	if len(header.AppVersion) == 0 || len(header.AppVersion) > 40 {
-		return settingsBackupHeader{}, errors.New("invalid settings app version")
-	}
-	if len(header.ContentHash) != 64 {
-		return settingsBackupHeader{}, errors.New("invalid settings content hash")
-	}
-	for _, character := range header.ContentHash {
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')) {
-			return settingsBackupHeader{}, errors.New("invalid settings content hash")
-		}
-	}
-	return header, nil
-}
-
-func isSupportedSettingsBackupVersion(version int) bool {
-	return version >= minimumSettingsBackupVersion && version <= maximumSettingsBackupVersion
-}
-
-const settingsBackupFormat = "ferventio-settings-backup"
-const minimumSettingsBackupVersion = 1
-const maximumSettingsBackupVersion = 2
-const maxSettingsSyncPayloadBytes = 1 << 20
-const maxSettingsSyncRequestBytes = maxSettingsSyncPayloadBytes + 32_768
