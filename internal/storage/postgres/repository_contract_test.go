@@ -196,4 +196,23 @@ func checkSettingsContract(t *testing.T, store domain.SettingsSyncRepository, us
 			t.Fatalf("history order: index=%d revision=%d", i, snapshot.Revision)
 		}
 	}
+
+	// Force still appends changed content, and retention is one current plus
+	// MaxSettingsSyncHistory previous revisions, including after restore.
+	latest := int64(4)
+	for index := range domain.MaxSettingsSyncHistory + 2 {
+		snapshot, err := store.Put(userID, "a", 0, true, "test", fmt.Sprintf("retention-%d", index), json.RawMessage(`{"value":3}`))
+		latest++
+		if err != nil || snapshot.Revision != latest {
+			t.Fatalf("forced revision: got=%d want=%d err=%v", snapshot.Revision, latest, err)
+		}
+	}
+	history, err = store.History(userID)
+	if err != nil || len(history) != domain.MaxSettingsSyncHistory+1 || history[0].Revision != latest ||
+		history[len(history)-1].Revision != latest-int64(domain.MaxSettingsSyncHistory) {
+		t.Fatalf("retention mismatch: count=%d latest=%d err=%v", len(history), latest, err)
+	}
+	if _, err := store.Restore(userID, "a", 1); !errors.Is(err, domain.ErrSettingsSyncRevisionNotFound) {
+		t.Fatalf("pruned revision restored: %v", err)
+	}
 }

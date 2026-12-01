@@ -2,7 +2,6 @@ package memory
 
 import (
 	"encoding/json"
-	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -36,7 +35,7 @@ func (s *SettingsSyncStore) Current(userID string) (domain.SettingsSyncSnapshot,
 	if !ok || state.Current == nil {
 		return domain.SettingsSyncSnapshot{}, false, nil
 	}
-	return cloneSettingsSyncSnapshot(*state.Current), true, nil
+	return state.Current.Clone(), true, nil
 }
 
 func (s *SettingsSyncStore) Put(
@@ -62,57 +61,30 @@ func (s *SettingsSyncStore) putLocked(
 	contentHash string,
 	payload json.RawMessage,
 ) (domain.SettingsSyncSnapshot, error) {
-	userState := s.users[userID]
-	currentRevision := int64(0)
-	if userState.Current != nil {
-		currentRevision = userState.Current.Revision
-	}
-	if !force && baseRevision != currentRevision {
-		if userState.Current == nil {
-			return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncConflict
-		}
-		return cloneSettingsSyncSnapshot(*userState.Current), domain.ErrSettingsSyncConflict
-	}
-	if userState.Current != nil && userState.Current.ContentHash == contentHash {
-		return cloneSettingsSyncSnapshot(*userState.Current), nil
-	}
-
-	if !json.Valid(payload) {
-		return domain.SettingsSyncSnapshot{}, errors.New("settings payload must contain valid JSON")
-	}
-	return s.appendRevisionLocked(userID, installationID, appVersion, contentHash, payload), nil
-}
-
-// appendRevisionLocked is the common revision write path. Restore deliberately
-// calls it directly because a restore creates a new revision even when the
-// restored content is identical to the current snapshot.
-func (s *SettingsSyncStore) appendRevisionLocked(
-	userID, installationID, appVersion, contentHash string,
-	payload json.RawMessage,
-) domain.SettingsSyncSnapshot {
-	userState := s.users[userID]
-	currentRevision := int64(0)
-	if userState.Current != nil {
-		currentRevision = userState.Current.Revision
-	}
-
-	next := domain.SettingsSyncSnapshot{
-		Revision:                currentRevision + 1,
-		UpdatedAt:               time.Now().UTC(),
+	next, appendRevision, err := domain.PlanSettingsPut(s.users[userID].Current, baseRevision, force, domain.SettingsSyncSnapshot{
 		UpdatedByInstallationID: installationID,
 		AppVersion:              appVersion,
 		ContentHash:             contentHash,
-		Payload:                 append(json.RawMessage(nil), payload...),
+		Payload:                 payload,
+	}, time.Now().UTC())
+	if err != nil || !appendRevision {
+		return next, err
 	}
+	return s.appendRevisionLocked(userID, next), nil
+}
+
+// appendRevisionLocked commits a planned snapshot and retains bounded history.
+func (s *SettingsSyncStore) appendRevisionLocked(userID string, next domain.SettingsSyncSnapshot) domain.SettingsSyncSnapshot {
+	userState := s.users[userID]
 	if userState.Current != nil {
-		userState.History = append([]domain.SettingsSyncSnapshot{cloneSettingsSyncSnapshot(*userState.Current)}, userState.History...)
+		userState.History = append([]domain.SettingsSyncSnapshot{userState.Current.Clone()}, userState.History...)
 		if len(userState.History) > domain.MaxSettingsSyncHistory {
 			userState.History = userState.History[:domain.MaxSettingsSyncHistory]
 		}
 	}
 	userState.Current = &next
 	s.users[userID] = userState
-	return cloneSettingsSyncSnapshot(next)
+	return next.Clone()
 }
 
 func (s *SettingsSyncStore) History(userID string) ([]domain.SettingsSyncSnapshot, error) {
@@ -124,10 +96,10 @@ func (s *SettingsSyncStore) History(userID string) ([]domain.SettingsSyncSnapsho
 	}
 	result := make([]domain.SettingsSyncSnapshot, 0, len(userState.History)+1)
 	if userState.Current != nil {
-		result = append(result, cloneSettingsSyncSnapshot(*userState.Current))
+		result = append(result, userState.Current.Clone())
 	}
 	for _, snapshot := range userState.History {
-		result = append(result, cloneSettingsSyncSnapshot(snapshot))
+		result = append(result, snapshot.Clone())
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Revision > result[j].Revision })
 	return result, nil
@@ -147,12 +119,12 @@ func (s *SettingsSyncStore) Restore(
 	}
 	var source *domain.SettingsSyncSnapshot
 	if userState.Current != nil && userState.Current.Revision == revision {
-		copy := cloneSettingsSyncSnapshot(*userState.Current)
+		copy := userState.Current.Clone()
 		source = &copy
 	} else {
 		for _, candidate := range userState.History {
 			if candidate.Revision == revision {
-				copy := cloneSettingsSyncSnapshot(candidate)
+				copy := candidate.Clone()
 				source = &copy
 				break
 			}
@@ -161,10 +133,7 @@ func (s *SettingsSyncStore) Restore(
 	if source == nil {
 		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncRevisionNotFound
 	}
-	return s.appendRevisionLocked(userID, installationID, source.AppVersion, source.ContentHash, source.Payload), nil
-}
-
-func cloneSettingsSyncSnapshot(snapshot domain.SettingsSyncSnapshot) domain.SettingsSyncSnapshot {
-	snapshot.Payload = append(json.RawMessage(nil), snapshot.Payload...)
-	return snapshot
+	source.UpdatedByInstallationID = installationID
+	next := domain.NextSettingsRevision(userState.Current, *source, time.Now().UTC())
+	return s.appendRevisionLocked(userID, next), nil
 }

@@ -49,32 +49,24 @@ func (s *PostgresStorage) Put(
 	if err != nil {
 		return domain.SettingsSyncSnapshot{}, err
 	}
-	currentRevision := int64(0)
+	var previous *domain.SettingsSyncSnapshot
 	if hasCurrent {
-		currentRevision = current.Revision
+		previous = &current
 	}
-	if !force && baseRevision != currentRevision {
-		if hasCurrent {
-			return current, domain.ErrSettingsSyncConflict
-		}
-		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncConflict
-	}
-	if hasCurrent && current.ContentHash == contentHash {
-		if err := tx.Commit(ctx); err != nil {
-			return domain.SettingsSyncSnapshot{}, fmtDatabase("commit unchanged settings sync", err)
-		}
-		return current, nil
-	}
-	if !json.Valid(payload) {
-		return domain.SettingsSyncSnapshot{}, errors.New("settings payload must contain valid JSON")
-	}
-	next := domain.SettingsSyncSnapshot{
-		Revision:                currentRevision + 1,
-		UpdatedAt:               time.Now().UTC(),
+	next, appendRevision, err := domain.PlanSettingsPut(previous, baseRevision, force, domain.SettingsSyncSnapshot{
 		UpdatedByInstallationID: installationID,
 		AppVersion:              appVersion,
 		ContentHash:             contentHash,
-		Payload:                 append(json.RawMessage(nil), payload...),
+		Payload:                 payload,
+	}, time.Now().UTC())
+	if err != nil {
+		return next, err
+	}
+	if !appendRevision {
+		if err := tx.Commit(ctx); err != nil {
+			return domain.SettingsSyncSnapshot{}, fmtDatabase("commit unchanged settings sync", err)
+		}
+		return next, nil
 	}
 	if err := appendSettingsSnapshot(ctx, tx, userID, next); err != nil {
 		return domain.SettingsSyncSnapshot{}, err
@@ -139,18 +131,12 @@ func (s *PostgresStorage) Restore(
 	if err != nil {
 		return domain.SettingsSyncSnapshot{}, err
 	}
-	currentRevision := int64(0)
+	var previous *domain.SettingsSyncSnapshot
 	if hasCurrent {
-		currentRevision = current.Revision
+		previous = &current
 	}
-	next := domain.SettingsSyncSnapshot{
-		Revision:                currentRevision + 1,
-		UpdatedAt:               time.Now().UTC(),
-		UpdatedByInstallationID: installationID,
-		AppVersion:              source.AppVersion,
-		ContentHash:             source.ContentHash,
-		Payload:                 append(json.RawMessage(nil), source.Payload...),
-	}
+	source.UpdatedByInstallationID = installationID
+	next := domain.NextSettingsRevision(previous, source, time.Now().UTC())
 	if err := appendSettingsSnapshot(ctx, tx, userID, next); err != nil {
 		return domain.SettingsSyncSnapshot{}, err
 	}
