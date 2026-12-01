@@ -139,6 +139,34 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+tokenA1)
 	request.Header.Set("X-Installation-ID", installA1)
 	request.Header.Set("X-Device-Secret", secretA1)
+	// An unavailable registration snapshot must stop the revoke before any
+	// external token revocation or local destructive operation.
+	server.store = registrationReadFailureStore{
+		RegistrationRepository: registrationStore,
+		err:                    errors.New("registration read failed"),
+	}
+	unavailable := httptest.NewRecorder()
+	server.revokeAllMobileSessions(unavailable, request)
+	if unavailable.Code != http.StatusInternalServerError {
+		t.Fatalf("unavailable registration status=%d body=%s", unavailable.Code, unavailable.Body.String())
+	}
+	revokeMu.Lock()
+	callsBeforeRecovery := len(revokedTokens)
+	revokeMu.Unlock()
+	if callsBeforeRecovery != 0 {
+		t.Fatal("account revoke called Twitch with an incomplete registration snapshot")
+	}
+	if _, err := authStore.ResolveSession(tokenA1, installA1, secretA1, 0); err != nil {
+		t.Fatalf("failed revoke removed original session: %v", err)
+	}
+	if _, err := registrationStore.Get(installA1); err != nil {
+		t.Fatalf("failed revoke removed registration: %v", err)
+	}
+	if pending := deliveryStore.PendingForInstallation(installA1, 10, time.Now().UTC()); len(pending) != 1 {
+		t.Fatalf("failed revoke removed queued delivery: %+v", pending)
+	}
+	server.store = registrationStore
+
 	response := httptest.NewRecorder()
 	server.revokeAllMobileSessions(response, request)
 	if response.Code != http.StatusNoContent {

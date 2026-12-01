@@ -169,6 +169,11 @@ func (s *Server) authorizeSettingsSync(
 		return domain.AuthCredential{}, domain.AuthSessionRecord{}, false
 	}
 	credential, err := s.authStore.GetCredential(session.CredentialID)
+	if err != nil && !errors.Is(err, domain.ErrAuthNotFound) {
+		s.log.Error("load settings sync authorization", "error", err)
+		writeError(w, http.StatusInternalServerError, "authentication storage failed")
+		return domain.AuthCredential{}, domain.AuthSessionRecord{}, false
+	}
 	if err != nil || credential.UserID == "" {
 		writeError(w, http.StatusUnauthorized, "Twitch authorization is missing")
 		return domain.AuthCredential{}, domain.AuthSessionRecord{}, false

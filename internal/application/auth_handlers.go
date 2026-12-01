@@ -445,7 +445,13 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 		installationSet[targetInstallationID] = struct{}{}
 	}
 	if s.store != nil {
-		for _, registration := range s.store.List() {
+		registrations, err := s.store.List()
+		if err != nil {
+			s.log.Error("enumerate account registrations", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to enumerate account registrations")
+			return
+		}
+		for _, registration := range registrations {
 			if registration.UserID == userID {
 				installationSet[registration.InstallationID] = struct{}{}
 			}
