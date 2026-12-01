@@ -2,7 +2,6 @@ package application
 
 import (
 	"bufio"
-	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
@@ -26,7 +25,6 @@ const (
 	defaultHeartbeatPeriod          = 45 * time.Second
 	pushSocketAuthenticationTimeout = 20 * time.Second
 	maxPreAuthSockets               = 256
-	deliveryWorkerConcurrency       = 8
 )
 
 type pushSocketConnection struct {
@@ -214,14 +212,18 @@ func (h *PushHub) Detach(connection *pushSocketConnection) {
 	h.mu.Unlock()
 }
 
-func (h *PushHub) Send(installationID string, message socketServerMessage) error {
+func (h *PushHub) SendNotification(installationID string, notification domain.Notification) error {
 	h.mu.RLock()
 	connection := h.connections[installationID]
 	h.mu.RUnlock()
 	if connection == nil {
 		return domain.ErrRegistrationNotFound
 	}
-	if err := connection.sendJSON(message); err != nil {
+	if err := connection.sendJSON(socketServerMessage{
+		Type:    "notification",
+		EventID: notification.EventID,
+		Payload: &notification,
+	}); err != nil {
 		connection.close()
 		return err
 	}
@@ -296,7 +298,7 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.flushPending(connection.installationID)
+	s.dispatcher.Flush(connection.installationID)
 	heartbeat := time.NewTicker(defaultHeartbeatPeriod)
 	defer heartbeat.Stop()
 	done := make(chan struct{})
@@ -347,7 +349,7 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 			}); err != nil {
 				return
 			}
-			s.flushPending(connection.installationID)
+			s.dispatcher.Flush(connection.installationID)
 		}
 	}
 }
@@ -479,117 +481,4 @@ func randomSocketID() (string, error) {
 		return "", err
 	}
 	return "psc_" + base64.RawURLEncoding.EncodeToString(value[:]), nil
-}
-
-func (s *Server) flushPending(installationID string) {
-	lock := s.installationFlushLock(installationID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	registration, err := s.store.Get(installationID)
-	if err != nil {
-		return
-	}
-	for _, record := range s.deliveries.PendingForInstallation(installationID, 100, time.Now().UTC()) {
-		payload := record.Notification
-		payload.EventID = record.EventID
-		if registration.Provider == "embedded_socket" {
-			err = s.hub.Send(installationID, socketServerMessage{
-				Type:    "notification",
-				EventID: record.EventID,
-				Payload: &payload,
-			})
-			if err != nil {
-				if !errors.Is(err, domain.ErrRegistrationNotFound) {
-					_ = s.deliveries.MarkFailed(record.ID, err, time.Now().UTC())
-				}
-				return
-			}
-			_ = s.deliveries.MarkSent(record.ID, time.Now().UTC())
-			continue
-		}
-
-		if s.sender == nil {
-			err = errors.New("push sender is not configured")
-		} else {
-			sendContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			err = s.sender.Send(sendContext, registration, payload)
-			cancel()
-		}
-		if err != nil {
-			_ = s.deliveries.MarkFailed(record.ID, err, time.Now().UTC())
-			s.auditRecord(domain.AuditRecord{
-				Action:         "push.delivery.send",
-				Status:         "failed",
-				InstallationID: registration.InstallationID,
-				UserID:         registration.UserID,
-				ChannelID:      payload.ChannelID,
-				EventID:        payload.EventID,
-				Detail:         err.Error(),
-			})
-			// A failed transport is likely to fail every queued item for the same
-			// installation. Stop after one attempt so one slow/broken endpoint cannot
-			// monopolize this flush for up to the whole pending batch.
-			return
-		}
-		sentAt := time.Now().UTC()
-		_ = s.deliveries.MarkSent(record.ID, sentAt)
-		_ = s.deliveries.Ack(registration.InstallationID, record.EventID, sentAt)
-		s.auditRecord(domain.AuditRecord{
-			Action:         "push.delivery.send",
-			Status:         "acked",
-			InstallationID: registration.InstallationID,
-			UserID:         registration.UserID,
-			ChannelID:      payload.ChannelID,
-			EventID:        payload.EventID,
-			Detail:         payload.Type,
-		})
-	}
-}
-
-func (s *Server) flushPendingInstallations(ctx context.Context) {
-	registrations := s.store.List()
-	workerCount := min(deliveryWorkerConcurrency, len(registrations))
-	if workerCount == 0 {
-		return
-	}
-	jobs := make(chan string)
-	var workers sync.WaitGroup
-	for index := 0; index < workerCount; index++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for installationID := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				s.flushPending(installationID)
-			}
-		}()
-	}
-	for _, registration := range registrations {
-		select {
-		case <-ctx.Done():
-			close(jobs)
-			workers.Wait()
-			return
-		case jobs <- registration.InstallationID:
-		}
-	}
-	close(jobs)
-	workers.Wait()
-}
-
-func (s *Server) runDeliveryWorker(ctx context.Context) {
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.flushPendingInstallations(ctx)
-			_ = s.deliveries.Cleanup(time.Now().UTC())
-		}
-	}
 }

@@ -13,21 +13,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/delivery"
 	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
-type PushSender interface {
-	Send(context.Context, domain.Registration, domain.Notification) error
-}
-
 type Server struct {
 	cfg                         config.Config
 	store                       domain.RegistrationRepository
 	authStore                   domain.AuthRepository
-	sender                      PushSender
+	dispatcher                  *delivery.Dispatcher
 	deliveries                  domain.DeliveryRepository
 	audit                       domain.AuditRepository
 	settingsSync                domain.SettingsSyncRepository
@@ -36,7 +33,6 @@ type Server struct {
 	eventInbox                  *eventinbox.Inbox
 	eventSubReconcile           chan struct{}
 	eventSub                    *eventSubManager
-	flushLocks                  sync.Map
 	channelStateLocks           sync.Map
 	metadata                    *twitchMetadataClient
 	oauth                       *twitchOAuthClient
@@ -56,7 +52,7 @@ type Dependencies struct {
 	Config        config.Config
 	Registrations domain.RegistrationRepository
 	Auth          domain.AuthRepository
-	Sender        PushSender
+	Sender        delivery.Sender
 	Deliveries    domain.DeliveryRepository
 	Audit         domain.AuditRepository
 	Settings      domain.SettingsSyncRepository
@@ -82,7 +78,6 @@ func New(deps Dependencies) *Server {
 		cfg:               deps.Config,
 		store:             deps.Registrations,
 		authStore:         deps.Auth,
-		sender:            deps.Sender,
 		deliveries:        deps.Deliveries,
 		audit:             deps.Audit,
 		settingsSync:      deps.Settings,
@@ -116,12 +111,13 @@ func New(deps Dependencies) *Server {
 		},
 		log: logger,
 	}
+	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, server.hub.SendNotification, server.auditRecord)
 	server.eventInbox = eventinbox.New(deps.Deliveries, server.processEventSubNotification, server.auditRecord, logger)
 	return server
 }
 
 func (s *Server) RunBackgroundWorkers(ctx context.Context) {
-	go s.runDeliveryWorker(ctx)
+	go s.dispatcher.Run(ctx)
 	go s.runEventSubReconciler(ctx)
 	go s.eventInbox.Run(ctx)
 	<-ctx.Done()
@@ -359,7 +355,7 @@ func (s *Server) selfTest(w http.ResponseWriter, r *http.Request) {
 		Body:      "Тестовое push-уведомление работает",
 		MessageID: fmt.Sprintf("self-test-%d", time.Now().UnixNano()),
 	}
-	if err := s.deliverToRegistration(r.Context(), registration, notification); err != nil {
+	if err := s.dispatcher.Enqueue(registration, notification); err != nil {
 		s.log.Error("self test push failed", "error", err, "installation", registration.InstallationID)
 		writeError(w, http.StatusBadGateway, "push delivery failed")
 		return
@@ -393,7 +389,7 @@ func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
 	if notification.Title == "" {
 		notification.Title = "Ferventio"
 	}
-	if err := s.deliverToRegistration(r.Context(), registration, notification); err != nil {
+	if err := s.dispatcher.Enqueue(registration, notification); err != nil {
 		s.log.Error("admin push failed", "error", err, "installation", registration.InstallationID)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

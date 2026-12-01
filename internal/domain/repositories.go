@@ -46,7 +46,9 @@ type EventSubInboxRepository interface {
 	RetryEventSub(messageID string, now time.Time) error
 }
 
-type DeliveryRepository interface {
+// NotificationDeliveryRepository owns durable notification records and their
+// established retention maintenance, including the shared EventSub cleanup.
+type NotificationDeliveryRepository interface {
 	Enqueue(record DeliveryRecord) (DeliveryRecord, bool, error)
 	ListDeliveries(limit int) []DeliveryRecord
 	PendingForInstallation(installationID string, limit int, now time.Time) []DeliveryRecord
@@ -55,6 +57,11 @@ type DeliveryRepository interface {
 	AckThrough(installationID, eventID string, ackedAt time.Time) error
 	Ack(installationID, eventID string, ackedAt time.Time) error
 	DeleteForInstallation(installationID string) (int, error)
+	Cleanup(now time.Time) error
+}
+
+type DeliveryRepository interface {
+	NotificationDeliveryRepository
 	EventSubInboxRepository
 	HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) bool
 	SeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error)
@@ -62,7 +69,6 @@ type DeliveryRepository interface {
 	ChannelStateChanges(channelID, title, categoryName string) (titleChanged, gameChanged, initialized bool, err error)
 	SaveChannelState(channelID, title, categoryName string, now time.Time) error
 	UpdateChannelState(channelID, title, categoryName string, now time.Time) (titleChanged, gameChanged, initialized bool, err error)
-	Cleanup(now time.Time) error
 }
 
 type AuditRepository interface {

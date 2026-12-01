@@ -1,7 +1,6 @@
 package application
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -211,7 +210,7 @@ func (s *Server) processEventSubNotification(messageID string, envelope domain.E
 			continue
 		}
 		matched++
-		if err := s.deliverToRegistration(context.Background(), registration, notification); err != nil {
+		if err := s.dispatcher.Enqueue(registration, notification); err != nil {
 			deliveryErrors = append(deliveryErrors, fmt.Errorf("%s: %w", registration.InstallationID, err))
 			s.log.Warn(
 				"EventSub push delivery failed",

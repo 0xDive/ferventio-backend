@@ -20,7 +20,8 @@ var allowedImports = map[string][]string{
 	"internal/domain":                 {},
 	"internal/config":                 {},
 	"internal/security":               {"internal/domain"},
-	"internal/application":            {"internal/application/eventinbox", "internal/config", "internal/domain", "internal/security"},
+	"internal/application":            {"internal/application/delivery", "internal/application/eventinbox", "internal/config", "internal/domain", "internal/security"},
+	"internal/application/delivery":   {"internal/domain", "internal/security"},
 	"internal/application/eventinbox": {"internal/domain"},
 	"internal/push":                   {"internal/config", "internal/domain", "internal/security"},
 	"internal/storage/memory":         {"internal/config", "internal/domain", "internal/security"},
@@ -47,7 +48,7 @@ func importAllowed(source, target string, test bool) bool {
 	if source == target {
 		return true
 	}
-	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/application/eventinbox" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
+	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/application/eventinbox" || source == "internal/application/delivery" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
 		return true
 	}
 	for _, allowed := range allowedImports[source] {

@@ -1,4 +1,4 @@
-package application
+package delivery
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
@@ -41,15 +40,8 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	}
 	deliveries := memory.NewDeliveryStore()
 	sender := &retryTestSender{failures: 1}
-	server := newTestServer(Dependencies{
-		Config:        config.Config{},
-		Registrations: store,
-		Sender:        sender,
-		Logger:        newDiscardLogger(),
-		Deliveries:    deliveries,
-		Audit:         memory.NewAuditStore(),
-	})
-	if err := server.deliverToRegistration(context.Background(), stored, domain.Notification{
+	dispatcher := New(store, deliveries, sender, nil, func(domain.AuditRecord) {})
+	if err := dispatcher.Enqueue(stored, domain.Notification{
 		EventID: "event-1", Type: "mention", Title: "title", Body: "body",
 	}); err != nil {
 		t.Fatal(err)
@@ -60,7 +52,7 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	}
 
 	time.Sleep(1100 * time.Millisecond)
-	server.flushPending("device-1")
+	dispatcher.Flush("device-1")
 
 	records = deliveries.ListDeliveries(10)
 	if len(records) != 1 || records[0].Status != domain.DeliveryStatusAcked {
@@ -104,15 +96,8 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 		}
 	}
 	sender := &retryTestSender{failures: 2}
-	server := newTestServer(Dependencies{
-		Config:        config.Config{},
-		Registrations: store,
-		Sender:        sender,
-		Logger:        newDiscardLogger(),
-		Deliveries:    deliveries,
-		Audit:         memory.NewAuditStore(),
-	})
-	server.flushPending(registration.InstallationID)
+	dispatcher := New(store, deliveries, sender, nil, func(domain.AuditRecord) {})
+	dispatcher.Flush(registration.InstallationID)
 	if sender.calls != 1 {
 		t.Fatalf("sender calls = %d, want 1 after first transport failure", sender.calls)
 	}
@@ -125,5 +110,54 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 	}
 	if attempted != 1 {
 		t.Fatalf("attempted deliveries = %d, want 1", attempted)
+	}
+}
+
+func TestEnqueueDeduplicatesAndPreservesNotification(t *testing.T) {
+	store := memory.NewRegistrationStore()
+	registration := domain.Registration{InstallationID: "device", DeviceSecret: "secret", Provider: "fcm"}
+	if err := store.Upsert(registration); err != nil {
+		t.Fatal(err)
+	}
+	queue := memory.NewDeliveryStore()
+	sender := &retryTestSender{}
+	dispatcher := New(store, queue, sender, nil, func(domain.AuditRecord) {})
+	notification := domain.Notification{EventID: "event", Type: "stream_online", Title: "title", Body: "first"}
+	if err := dispatcher.Enqueue(registration, notification); err != nil {
+		t.Fatal(err)
+	}
+	notification.Body = "duplicate"
+	if err := dispatcher.Enqueue(registration, notification); err != nil {
+		t.Fatal(err)
+	}
+	records := queue.ListDeliveries(10)
+	if len(records) != 1 || records[0].Notification.Body != "first" || records[0].Status != domain.DeliveryStatusAcked || sender.calls != 1 {
+		t.Fatalf("duplicate changed durable delivery: records=%+v sends=%d", records, sender.calls)
+	}
+	if got := records[0].ExpiresAt.Sub(records[0].CreatedAt); got != 2*time.Hour {
+		t.Fatalf("stream TTL=%v", got)
+	}
+}
+
+func TestInstallationLocksAreReclaimed(t *testing.T) {
+	dispatcher := New(nil, nil, nil, nil, nil)
+	unlock := dispatcher.lockInstallation("device")
+	other := dispatcher.lockInstallation("other")
+	other()
+	started := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		close(started)
+		release := dispatcher.lockInstallation("device")
+		release()
+		close(done)
+	}()
+	<-started
+	unlock()
+	<-done
+	dispatcher.mu.Lock()
+	defer dispatcher.mu.Unlock()
+	if len(dispatcher.locks) != 0 {
+		t.Fatalf("idle installation locks leaked: %v", dispatcher.locks)
 	}
 }
