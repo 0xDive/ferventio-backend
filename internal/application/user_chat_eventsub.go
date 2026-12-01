@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
+	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"golang.org/x/net/websocket"
 )
@@ -35,9 +37,14 @@ type userChatCredentialProvider interface {
 }
 
 type userChatEventSubManager struct {
-	server *Server
-	wsURL  string
-	http   *http.Client
+	clientID     string
+	helixBaseURL string
+	provider     userChatCredentialProvider
+	lease        func(context.Context, string, bool) (domain.AuthCredential, error)
+	inbox        *eventinbox.Inbox
+	log          *slog.Logger
+	wsURL        string
+	http         *http.Client
 
 	mu       sync.Mutex
 	sessions map[string]*userChatSession
@@ -83,19 +90,34 @@ type userChatSubscriptionRequest struct {
 	} `json:"transport"`
 }
 
-func newUserChatEventSubManager(server *Server) *userChatEventSubManager {
+func newUserChatEventSubManager(
+	cfg config.Config,
+	provider userChatCredentialProvider,
+	lease func(context.Context, string, bool) (domain.AuthCredential, error),
+	inbox *eventinbox.Inbox,
+	log *slog.Logger,
+) *userChatEventSubManager {
 	return &userChatEventSubManager{
-		server:   server,
-		wsURL:    defaultUserChatEventSubURL,
-		http:     &http.Client{Timeout: 20 * time.Second},
-		sessions: map[string]*userChatSession{},
+		clientID:     cfg.TwitchClientID,
+		helixBaseURL: cfg.TwitchHelixBaseURL,
+		provider:     provider,
+		lease:        lease,
+		inbox:        inbox,
+		log:          log,
+		wsURL:        defaultUserChatEventSubURL,
+		http:         &http.Client{Timeout: 20 * time.Second},
+		sessions:     map[string]*userChatSession{},
 	}
 }
 
 // RunUserChatEventSub maintains one personal Twitch EventSub WebSocket per
 // token owner that is currently needed to cover user-authorized chat channels.
 func (s *Server) RunUserChatEventSub(ctx context.Context) {
-	manager := newUserChatEventSubManager(s)
+	provider, ok := s.authStore.(userChatCredentialProvider)
+	if !ok || s.oauth == nil {
+		return
+	}
+	manager := newUserChatEventSubManager(s.cfg, provider, s.oauth.lease, s.eventInbox, s.log)
 	if !manager.enabled() {
 		return
 	}
@@ -125,12 +147,8 @@ func (s *Server) RunUserChatEventSub(ctx context.Context) {
 }
 
 func (m *userChatEventSubManager) enabled() bool {
-	if m == nil || m.server == nil || m.server.authStore == nil || m.server.oauth == nil {
-		return false
-	}
-	_, ok := m.server.authStore.(userChatCredentialProvider)
-	return ok && strings.TrimSpace(m.server.cfg.TwitchClientID) != "" &&
-		strings.TrimSpace(m.server.cfg.TwitchHelixBaseURL) != ""
+	return m != nil && m.provider != nil && m.lease != nil && m.inbox != nil &&
+		strings.TrimSpace(m.clientID) != "" && strings.TrimSpace(m.helixBaseURL) != ""
 }
 
 func (m *userChatEventSubManager) reconcile(ctx context.Context, registrations []domain.Registration) (started, stopped int) {
@@ -258,18 +276,17 @@ func (m *userChatEventSubManager) runSession(
 	done chan<- struct{},
 ) {
 	defer close(done)
-	provider := m.server.authStore.(userChatCredentialProvider)
 	endpoint := m.wsURL
 	resubscribe := true
 	backoff := time.Second
 
 	for ctx.Err() == nil {
-		credential, err := provider.CredentialForUser(userID)
+		credential, err := m.provider.CredentialForUser(userID)
 		if err == nil {
-			credential, err = m.server.oauth.lease(ctx, credential.ID, false)
+			credential, err = m.lease(ctx, credential.ID, false)
 		}
 		if err != nil {
-			m.server.log.Warn("user chat EventSub credential unavailable", "user_id", userID, "error", err)
+			m.log.Warn("user chat EventSub credential unavailable", "user_id", userID, "error", err)
 			if !waitUserChatRetry(ctx, backoff) {
 				return
 			}
@@ -290,10 +307,10 @@ func (m *userChatEventSubManager) runSession(
 		endpoint = m.wsURL
 		resubscribe = true
 		if errors.Is(serveErr, errUserChatUnauthorized) {
-			_, _ = m.server.oauth.lease(ctx, credential.ID, true)
+			_, _ = m.lease(ctx, credential.ID, true)
 		}
 		if serveErr != nil {
-			m.server.log.Warn(
+			m.log.Warn(
 				"user chat EventSub connection closed",
 				"user_id", userID,
 				"channels", len(channels),
@@ -376,7 +393,7 @@ func (m *userChatEventSubManager) serveConnection(
 				}
 				_ = connection.SetReadDeadline(time.Now().Add(time.Duration(keepalive+10) * time.Second))
 			}
-			m.server.log.Info("user chat EventSub connected", "user_id", userID, "channels", len(channels))
+			m.log.Info("user chat EventSub connected", "user_id", userID, "channels", len(channels))
 		case "session_keepalive":
 			if !welcomed {
 				return "", errors.New("user chat EventSub keepalive before welcome")
@@ -394,8 +411,8 @@ func (m *userChatEventSubManager) serveConnection(
 			if !welcomed || message.Metadata.SubscriptionType != "channel.chat.message" {
 				continue
 			}
-			if err := m.server.enqueueUserChatEvent(message); err != nil {
-				m.server.log.Warn(
+			if err := m.enqueue(message); err != nil {
+				m.log.Warn(
 					"user chat EventSub event was not enqueued",
 					"user_id", userID,
 					"event_id", message.Metadata.MessageID,
@@ -480,13 +497,13 @@ func (m *userChatEventSubManager) createChatSubscription(
 	if err != nil {
 		return err
 	}
-	endpoint := strings.TrimSuffix(m.server.cfg.TwitchHelixBaseURL, "/") + "/eventsub/subscriptions"
+	endpoint := strings.TrimSuffix(m.helixBaseURL, "/") + "/eventsub/subscriptions"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+accessToken)
-	request.Header.Set("Client-Id", m.server.cfg.TwitchClientID)
+	request.Header.Set("Client-Id", m.clientID)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	response, err := m.http.Do(request)
@@ -512,7 +529,7 @@ func (m *userChatEventSubManager) createChatSubscription(
 	return nil
 }
 
-func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
+func (m *userChatEventSubManager) enqueue(message userChatWebSocketMessage) error {
 	envelope := domain.EventSubEnvelope{}
 	envelope.Subscription.ID = message.Payload.Subscription.ID
 	envelope.Subscription.Type = strings.TrimSpace(message.Payload.Subscription.Type)
@@ -537,7 +554,7 @@ func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
 		return errors.New("user chat EventSub message ID is missing")
 	}
 
-	if err := s.eventInbox.Accept(messageID, envelope, eventinbox.UserChat); err != nil {
+	if err := m.inbox.Accept(messageID, envelope, eventinbox.UserChat); err != nil {
 		return fmt.Errorf("persist user chat EventSub event: %w", err)
 	}
 	return nil

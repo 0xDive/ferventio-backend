@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/storage/memory"
@@ -80,11 +81,9 @@ func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
 
 func TestEnqueueUserChatEventDeduplicatesAcrossUserSessions(t *testing.T) {
 	deliveries := memory.NewDeliveryStore()
-	server := newTestServer(Dependencies{
-		Deliveries: deliveries,
-		Audit:      memory.NewAuditStore(),
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	inbox := eventinbox.New(deliveries, nil, func(domain.AuditRecord) {}, logger)
+	manager := newUserChatEventSubManager(config.Config{}, nil, nil, inbox, logger)
 	message := userChatWebSocketMessage{}
 	message.Metadata.MessageID = "transport-message-a"
 	message.Metadata.SubscriptionType = "channel.chat.message"
@@ -99,12 +98,12 @@ func TestEnqueueUserChatEventDeduplicatesAcrossUserSessions(t *testing.T) {
 		"broadcaster_user_login": "channel",
 		"message":                map[string]any{"text": "hello"},
 	}
-	if err := server.enqueueUserChatEvent(message); err != nil {
+	if err := manager.enqueue(message); err != nil {
 		t.Fatal(err)
 	}
 	message.Metadata.MessageID = "transport-message-b"
 	message.Payload.Subscription.ID = "subscription-b"
-	if err := server.enqueueUserChatEvent(message); err != nil {
+	if err := manager.enqueue(message); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,11 +133,10 @@ func TestCreateUserChatSubscriptionUsesUserTokenAndWebSocketTransport(t *testing
 	}))
 	defer server.Close()
 
-	application := &Server{cfg: config.Config{
+	manager := newUserChatEventSubManager(config.Config{
 		TwitchClientID:     "client-id",
 		TwitchHelixBaseURL: server.URL,
-	}}
-	manager := newUserChatEventSubManager(application)
+	}, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := manager.createChatSubscription(
 		t.Context(),
 		"user-token",
