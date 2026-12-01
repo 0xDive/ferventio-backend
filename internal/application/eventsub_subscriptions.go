@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -144,45 +143,45 @@ func desiredEventSubSubscriptions(cfg config.Config, registrations []domain.Regi
 			if broadcasterID = strings.TrimSpace(broadcasterID); broadcasterID == "" {
 				continue
 			}
-			isModerator := slices.Contains(registration.ModeratorChannelIDs, broadcasterID)
-			isBroadcaster := registration.UserID != "" && registration.UserID == broadcasterID
 			// channel.chat.message intentionally stays on the per-user WebSocket transport.
 			// Creating it with an app access token would require bot identity scopes.
-			if registration.UserID != "" && isModerator && registration.ConfiguredNotificationRule("automod_hold", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("automod.message.hold", broadcasterID) && registration.ConfiguredNotificationRule("automod_hold", broadcasterID) {
 				appendSpec("automod.message.hold", "2", map[string]string{
 					"broadcaster_user_id": broadcasterID,
 					"moderator_user_id":   registration.UserID,
 				})
 			}
-			if registration.UserID != "" && isModerator && registration.ConfiguredNotificationRule("moderation_action", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("channel.moderate", broadcasterID) && registration.ConfiguredNotificationRule("moderation_action", broadcasterID) {
 				appendSpec("channel.moderate", "2", map[string]string{
 					"broadcaster_user_id": broadcasterID,
 					"moderator_user_id":   registration.UserID,
 				})
 			}
-			if isModerator && registration.AnyConfiguredNotificationRule(broadcasterID, "ban", "timeout") {
+			if registration.AuthorizedEventSubChannel("channel.ban", broadcasterID) && registration.AnyConfiguredNotificationRule(broadcasterID, "ban", "timeout") {
 				appendSpec("channel.ban", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if registration.ConfiguredNotificationRule("stream_online", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("stream.online", broadcasterID) && registration.ConfiguredNotificationRule("stream_online", broadcasterID) {
 				appendSpec("stream.online", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if registration.AnyConfiguredNotificationRule(broadcasterID, "title_change", "game_change") {
+			if registration.AuthorizedEventSubChannel("channel.update", broadcasterID) && registration.AnyConfiguredNotificationRule(broadcasterID, "title_change", "game_change") {
 				appendSpec("channel.update", "2", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if registration.ConfiguredNotificationRule("raid", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("channel.raid", broadcasterID) && registration.ConfiguredNotificationRule("raid", broadcasterID) {
 				appendSpec("channel.raid", "1", map[string]string{"to_broadcaster_user_id": broadcasterID})
 			}
-			if isBroadcaster && registration.ConfiguredNotificationRule("reward", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("channel.channel_points_custom_reward_redemption.add", broadcasterID) && registration.ConfiguredNotificationRule("reward", broadcasterID) {
 				appendSpec(
 					"channel.channel_points_custom_reward_redemption.add",
 					"1",
 					map[string]string{"broadcaster_user_id": broadcasterID},
 				)
 			}
-			if isBroadcaster && registration.ConfiguredNotificationRule("subscription", broadcasterID) {
-				appendSpec("channel.subscribe", "1", map[string]string{"broadcaster_user_id": broadcasterID})
-				appendSpec("channel.subscription.message", "1", map[string]string{"broadcaster_user_id": broadcasterID})
-				appendSpec("channel.subscription.gift", "1", map[string]string{"broadcaster_user_id": broadcasterID})
+			if registration.ConfiguredNotificationRule("subscription", broadcasterID) {
+				for _, eventType := range []string{"channel.subscribe", "channel.subscription.message", "channel.subscription.gift"} {
+					if registration.AuthorizedEventSubChannel(eventType, broadcasterID) {
+						appendSpec(eventType, "1", map[string]string{"broadcaster_user_id": broadcasterID})
+					}
+				}
 			}
 		}
 	}

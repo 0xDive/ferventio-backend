@@ -245,3 +245,29 @@ func TestEventSubMalformedHeadersRejectedBeforeBodyRead(t *testing.T) {
 		t.Fatal("malformed EventSub headers caused request body to be read")
 	}
 }
+
+func TestSubscriptionPlannerUsesRecipientRoleGate(t *testing.T) {
+	cfg := config.Config{EventSubCallbackURL: "https://example.com/v1/eventsub/webhook", EventSubSecret: "test-secret"}
+	registrations := []domain.Registration{
+		{UserID: "viewer", ChannelIDs: []string{"channel"}},
+		{ChannelIDs: []string{"channel"}, ModeratorChannelIDs: []string{"channel"}},
+		{UserID: "moderator", ChannelIDs: []string{"channel"}, ModeratorChannelIDs: []string{"channel"}},
+		{UserID: "channel", ChannelIDs: []string{"channel"}},
+	}
+	for _, registration := range registrations {
+		for _, spec := range desiredEventSubSubscriptions(cfg, []domain.Registration{registration}) {
+			channelID := spec.Condition["broadcaster_user_id"]
+			if channelID == "" {
+				channelID = spec.Condition["to_broadcaster_user_id"]
+			}
+			if !registration.AuthorizedEventSubChannel(spec.Type, channelID) {
+				t.Fatalf("unauthorized subscription planned: user=%q type=%s", registration.UserID, spec.Type)
+			}
+			if spec.Type == "automod.message.hold" || spec.Type == "channel.moderate" {
+				if spec.Condition["moderator_user_id"] != registration.UserID {
+					t.Fatalf("moderator subscription lost authenticated identity: %+v", spec.Condition)
+				}
+			}
+		}
+	}
+}

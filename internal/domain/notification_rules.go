@@ -39,3 +39,24 @@ func (r Registration) AllowsNotificationRule(rule, channelID string, now time.Ti
 	}
 	return r.ConfiguredNotificationRule(rule, channelID)
 }
+
+// AuthorizedEventSubChannel is the shared channel/role gate for EventSub
+// subscription planning and recipient routing. ModeratorChannelIDs and UserID
+// originate from the server-verified registration, not a notification preference.
+// Rules and temporary mutes are evaluated independently of authorization.
+func (r Registration) AuthorizedEventSubChannel(subscriptionType, channelID string) bool {
+	if channelID == "" || !slices.Contains(r.ChannelIDs, channelID) {
+		return false
+	}
+	switch subscriptionType {
+	case "automod.message.hold", "channel.moderate", "channel.ban":
+		return r.UserID != "" && slices.Contains(r.ModeratorChannelIDs, channelID)
+	case "channel.channel_points_custom_reward_redemption.add", "channel.subscribe",
+		"channel.subscription.message", "channel.subscription.gift":
+		return r.UserID == channelID
+	default:
+		// Chat notifications, ordinary chat, raids and stream metadata do not
+		// acquire privileged broadcaster/moderator access merely by routing.
+		return true
+	}
+}

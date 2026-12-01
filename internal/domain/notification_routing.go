@@ -3,7 +3,6 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -19,7 +18,7 @@ func RouteEventSubNotification(
 	event := envelope.Event
 	subscriptionType := envelope.Subscription.Type
 	channelID := envelope.ChannelID()
-	if channelID != "" && !slices.Contains(registration.ChannelIDs, channelID) {
+	if !registration.AuthorizedEventSubChannel(subscriptionType, channelID) {
 		return Notification{}, false
 	}
 	channelLogin := firstNonBlank(

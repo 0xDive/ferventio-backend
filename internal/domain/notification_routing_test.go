@@ -205,3 +205,61 @@ func TestChatRoutingPrecedenceAndTimestamp(t *testing.T) {
 		t.Fatal("self-authored message must not notify")
 	}
 }
+
+func TestPrivilegedEventSubRecipientAuthorization(t *testing.T) {
+	now := time.UnixMilli(1700000000000)
+	viewer := Registration{UserID: "viewer", ChannelIDs: []string{"channel"}}
+	moderator := Registration{UserID: "mod", ChannelIDs: []string{"channel"}, ModeratorChannelIDs: []string{"channel"}}
+	broadcaster := Registration{UserID: "channel", ChannelIDs: []string{"channel"}}
+	unboundModerator := Registration{ChannelIDs: []string{"channel"}, ModeratorChannelIDs: []string{"channel"}}
+	event := map[string]any{
+		"broadcaster_user_id": "channel",
+		"message":             map[string]any{"text": "test message"},
+		"user_name":           "user",
+		"action":              "test",
+		"is_permanent":        true,
+		"reward":              map[string]any{"title": "reward"},
+	}
+	cases := []struct {
+		eventType string
+		allowed   Registration
+		denied    Registration
+	}{
+		{"automod.message.hold", moderator, viewer},
+		{"channel.moderate", moderator, viewer},
+		{"channel.ban", moderator, viewer},
+		{"automod.message.hold", moderator, unboundModerator},
+		{"channel.channel_points_custom_reward_redemption.add", broadcaster, moderator},
+		{"channel.subscribe", broadcaster, viewer},
+		{"channel.subscription.message", broadcaster, moderator},
+		{"channel.subscription.gift", broadcaster, viewer},
+	}
+	for _, tc := range cases {
+		t.Run(tc.eventType, func(t *testing.T) {
+			envelope := testEnvelope(tc.eventType, event)
+			if _, ok := RouteEventSubNotification("event", envelope, tc.denied, now); ok {
+				t.Fatal("notification preference granted an unauthorized role")
+			}
+			if _, ok := RouteEventSubNotification("event", envelope, tc.allowed, now); !ok {
+				t.Fatal("authorized registration did not receive notification")
+			}
+			muted := tc.allowed
+			muted.NotificationChannelMutedUntilEpochMillis = map[string]int64{"channel": now.Add(time.Second).UnixMilli()}
+			if _, ok := RouteEventSubNotification("event", envelope, muted, now); ok {
+				t.Fatal("authorized role bypassed mute")
+			}
+		})
+	}
+	for _, eventType := range []string{"stream.online", "channel.chat.notification"} {
+		if _, ok := RouteEventSubNotification("event", testEnvelope(eventType, event), viewer, now); !ok {
+			t.Fatalf("public channel event %s unexpectedly restricted", eventType)
+		}
+	}
+	for _, channelID := range []string{"", "unregistered"} {
+		bad := cloneEvent(event)
+		bad["broadcaster_user_id"] = channelID
+		if _, ok := RouteEventSubNotification("event", testEnvelope("stream.online", bad), viewer, now); ok {
+			t.Fatalf("event without a registered channel was routed: %q", channelID)
+		}
+	}
+}
