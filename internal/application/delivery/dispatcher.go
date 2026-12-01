@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -31,6 +32,7 @@ type Dispatcher struct {
 	sender        Sender
 	sendSocket    func(string, domain.Notification) error
 	audit         func(domain.AuditRecord)
+	log           *slog.Logger
 
 	locks keylock.Locker
 }
@@ -41,6 +43,7 @@ func New(
 	sender Sender,
 	sendSocket func(string, domain.Notification) error,
 	audit func(domain.AuditRecord),
+	log *slog.Logger,
 ) *Dispatcher {
 	return &Dispatcher{
 		registrations: registrations,
@@ -48,6 +51,7 @@ func New(
 		sender:        sender,
 		sendSocket:    sendSocket,
 		audit:         audit,
+		log:           log,
 	}
 }
 
@@ -105,19 +109,25 @@ func (d *Dispatcher) Enqueue(
 
 // Acknowledge records a client acknowledgement and its audit entry.
 func (d *Dispatcher) Acknowledge(installationID, eventID string) {
-	if err := d.queue.Ack(installationID, eventID, time.Now().UTC()); err == nil {
-		d.audit(domain.AuditRecord{
-			Action:         "push.delivery.ack",
-			Status:         "acked",
-			InstallationID: installationID,
-			EventID:        eventID,
-		})
+	if err := d.queue.Ack(installationID, eventID, time.Now().UTC()); err != nil {
+		if !errors.Is(err, domain.ErrRegistrationNotFound) {
+			d.log.Warn("persist socket acknowledgement", "installation", installationID, "event_id", eventID, "error", err)
+		}
+		return
 	}
+	d.audit(domain.AuditRecord{
+		Action:         "push.delivery.ack",
+		Status:         "acked",
+		InstallationID: installationID,
+		EventID:        eventID,
+	})
 }
 
 // Resume applies the client's last acknowledged event when reconnecting.
 func (d *Dispatcher) Resume(installationID, lastEventID string) {
-	_ = d.queue.AckThrough(installationID, lastEventID, time.Now().UTC())
+	if err := d.queue.AckThrough(installationID, lastEventID, time.Now().UTC()); err != nil && !errors.Is(err, domain.ErrRegistrationNotFound) {
+		d.log.Warn("persist socket resume acknowledgement", "installation", installationID, "event_id", lastEventID, "error", err)
+	}
 }
 
 // Flush serializes delivery for one installation without blocking unrelated devices.
@@ -127,20 +137,33 @@ func (d *Dispatcher) Flush(installationID string) {
 
 	registration, err := d.registrations.Get(installationID)
 	if err != nil {
+		if !errors.Is(err, domain.ErrRegistrationNotFound) {
+			d.log.Warn("load delivery registration", "installation", installationID, "error", err)
+		}
 		return
 	}
-	for _, record := range d.queue.PendingForInstallation(installationID, 100, time.Now().UTC()) {
+	records, err := d.queue.PendingForInstallation(installationID, 100, time.Now().UTC())
+	if err != nil {
+		d.log.Warn("load pending notifications", "installation", installationID, "error", err)
+		return
+	}
+	for _, record := range records {
 		payload := record.Notification
 		payload.EventID = record.EventID
 		if registration.Provider == "embedded_socket" {
 			err = d.sendSocket(installationID, payload)
 			if err != nil {
 				if !errors.Is(err, domain.ErrRegistrationNotFound) {
-					_ = d.queue.MarkFailed(record.ID, err, time.Now().UTC())
+					if saveErr := d.queue.MarkFailed(record.ID, err, time.Now().UTC()); saveErr != nil {
+						d.log.Warn("persist socket delivery failure", "delivery_id", record.ID, "error", saveErr)
+					}
 				}
 				return
 			}
-			_ = d.queue.MarkSent(record.ID, time.Now().UTC())
+			if err := d.queue.MarkSent(record.ID, time.Now().UTC()); err != nil {
+				d.log.Warn("persist socket delivery attempt", "delivery_id", record.ID, "error", err)
+				return
+			}
 			continue
 		}
 
@@ -152,7 +175,9 @@ func (d *Dispatcher) Flush(installationID string) {
 			cancel()
 		}
 		if err != nil {
-			_ = d.queue.MarkFailed(record.ID, err, time.Now().UTC())
+			if saveErr := d.queue.MarkFailed(record.ID, err, time.Now().UTC()); saveErr != nil {
+				d.log.Warn("persist provider delivery failure", "delivery_id", record.ID, "error", saveErr)
+			}
 			d.audit(domain.AuditRecord{
 				Action:         "push.delivery.send",
 				Status:         "failed",
@@ -168,8 +193,15 @@ func (d *Dispatcher) Flush(installationID string) {
 			return
 		}
 		sentAt := time.Now().UTC()
-		_ = d.queue.MarkSent(record.ID, sentAt)
-		_ = d.queue.Ack(registration.InstallationID, record.EventID, sentAt)
+		if err := d.queue.MarkSent(record.ID, sentAt); err != nil {
+			d.log.Warn("persist provider delivery attempt", "delivery_id", record.ID, "error", err)
+		}
+		// The provider accepted the notification. Attempt the durable ACK even
+		// when recording the send failed; never claim ACK success without it.
+		if err := d.queue.Ack(registration.InstallationID, record.EventID, sentAt); err != nil {
+			d.log.Warn("persist provider acknowledgement", "delivery_id", record.ID, "error", err)
+			return
+		}
 		d.audit(domain.AuditRecord{
 			Action:         "push.delivery.send",
 			Status:         "acked",
@@ -185,6 +217,7 @@ func (d *Dispatcher) Flush(installationID string) {
 func (d *Dispatcher) flushPendingInstallations(ctx context.Context) {
 	registrations, err := d.registrations.List()
 	if err != nil {
+		d.log.Warn("list registrations for delivery scan", "error", err)
 		d.audit(domain.AuditRecord{Action: "push.delivery.scan", Status: "failed", Detail: err.Error()})
 		return
 	}
@@ -229,7 +262,9 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			d.flushPendingInstallations(ctx)
-			_ = d.queue.Cleanup(time.Now().UTC())
+			if err := d.queue.Cleanup(time.Now().UTC()); err != nil {
+				d.log.Warn("clean expired delivery and EventSub records", "error", err)
+			}
 		}
 	}
 }

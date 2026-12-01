@@ -50,7 +50,11 @@ func checkDeliveryRetryContract(t *testing.T, store domain.DeliveryRepository) {
 	}
 	load := func(id string) domain.DeliveryRecord {
 		t.Helper()
-		for _, record := range store.ListDeliveries(1000) {
+		records, err := store.ListDeliveries(1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
 			if record.ID == id {
 				return record
 			}
@@ -71,10 +75,10 @@ func checkDeliveryRetryContract(t *testing.T, store domain.DeliveryRepository) {
 		if got.AttemptCount != index+1 || got.Status != domain.DeliveryStatusPending || !got.AvailableAt.Equal(next) {
 			t.Fatalf("failure %d: got %+v, want available at %v", index+1, got, next)
 		}
-		if pending := store.PendingForInstallation(installation, 10, next.Add(-time.Millisecond)); len(pending) != 0 {
+		if pending, err := store.PendingForInstallation(installation, 10, next.Add(-time.Millisecond)); err != nil || len(pending) != 0 {
 			t.Fatalf("retry became available early: %+v", pending)
 		}
-		if pending := store.PendingForInstallation(installation, 10, next); len(pending) != 1 || pending[0].ID != record.ID {
+		if pending, err := store.PendingForInstallation(installation, 10, next); err != nil || len(pending) != 1 || pending[0].ID != record.ID {
 			t.Fatalf("retry missing at scheduled time: %+v", pending)
 		}
 		at = next
@@ -283,7 +287,11 @@ func checkDeliveryTerminalStateContract(t *testing.T, store domain.NotificationD
 			}
 			load := func() domain.DeliveryRecord {
 				t.Helper()
-				for _, item := range store.ListDeliveries(1000) {
+				records, err := store.ListDeliveries(1000)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range records {
 					if item.ID == id {
 						return item
 					}

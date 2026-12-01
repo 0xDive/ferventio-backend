@@ -71,7 +71,7 @@ func (s *DeliveryStore) Enqueue(record domain.DeliveryRecord) (domain.DeliveryRe
 	return record, true, nil
 }
 
-func (s *DeliveryStore) ListDeliveries(limit int) []domain.DeliveryRecord {
+func (s *DeliveryStore) ListDeliveries(limit int) ([]domain.DeliveryRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
@@ -90,10 +90,10 @@ func (s *DeliveryStore) ListDeliveries(limit int) []domain.DeliveryRecord {
 	if len(records) > limit {
 		records = records[:limit]
 	}
-	return records
+	return records, nil
 }
 
-func (s *DeliveryStore) PendingForInstallation(installationID string, limit int, now time.Time) []domain.DeliveryRecord {
+func (s *DeliveryStore) PendingForInstallation(installationID string, limit int, now time.Time) ([]domain.DeliveryRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 {
@@ -118,7 +118,7 @@ func (s *DeliveryStore) PendingForInstallation(installationID string, limit int,
 	if len(result) > limit {
 		result = result[:limit]
 	}
-	return result
+	return result, nil
 }
 
 func (s *DeliveryStore) MarkSent(id string, sentAt time.Time) error {

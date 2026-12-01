@@ -61,8 +61,8 @@ type EventSubInboxRepository interface {
 // established retention maintenance, including the shared EventSub cleanup.
 type NotificationDeliveryRepository interface {
 	Enqueue(record DeliveryRecord) (DeliveryRecord, bool, error)
-	ListDeliveries(limit int) []DeliveryRecord
-	PendingForInstallation(installationID string, limit int, now time.Time) []DeliveryRecord
+	ListDeliveries(limit int) ([]DeliveryRecord, error)
+	PendingForInstallation(installationID string, limit int, now time.Time) ([]DeliveryRecord, error)
 	MarkSent(id string, sentAt time.Time) error
 	MarkFailed(id string, failure error, failedAt time.Time) error
 	AckThrough(installationID, eventID string, ackedAt time.Time) error

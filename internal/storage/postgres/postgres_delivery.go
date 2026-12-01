@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -93,7 +92,7 @@ func (s *PostgresStorage) Enqueue(record domain.DeliveryRecord) (domain.Delivery
 	return inserted, true, nil
 }
 
-func (s *PostgresStorage) ListDeliveries(limit int) []domain.DeliveryRecord {
+func (s *PostgresStorage) ListDeliveries(limit int) ([]domain.DeliveryRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -101,27 +100,24 @@ func (s *PostgresStorage) ListDeliveries(limit int) []domain.DeliveryRecord {
 		"SELECT "+deliveryColumns+" FROM deliveries ORDER BY created_at DESC, id DESC LIMIT $1", limit,
 	)
 	if err != nil {
-		slog.Error("list deliveries", "error", err)
-		return nil
+		return nil, fmtDatabase("list deliveries", err)
 	}
 	defer rows.Close()
 	result := make([]domain.DeliveryRecord, 0, limit)
 	for rows.Next() {
 		record, err := scanDelivery(rows)
 		if err != nil {
-			slog.Error("scan delivery", "error", err)
-			return nil
+			return nil, fmtDatabase("scan delivery", err)
 		}
 		result = append(result, record)
 	}
 	if err := rows.Err(); err != nil {
-		slog.Error("iterate deliveries", "error", err)
-		return nil
+		return nil, fmtDatabase("iterate deliveries", err)
 	}
-	return result
+	return result, nil
 }
 
-func (s *PostgresStorage) PendingForInstallation(installationID string, limit int, now time.Time) []domain.DeliveryRecord {
+func (s *PostgresStorage) PendingForInstallation(installationID string, limit int, now time.Time) ([]domain.DeliveryRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 100, 1_000)
@@ -133,24 +129,21 @@ func (s *PostgresStorage) PendingForInstallation(installationID string, limit in
 		  AND expires_at > $2
 		ORDER BY created_at ASC, id ASC LIMIT $3`, installationID, now, limit)
 	if err != nil {
-		slog.Error("list pending deliveries", "error", err, "installation_id", installationID)
-		return nil
+		return nil, fmtDatabase("list pending deliveries", err)
 	}
 	defer rows.Close()
 	result := make([]domain.DeliveryRecord, 0, limit)
 	for rows.Next() {
 		record, err := scanDelivery(rows)
 		if err != nil {
-			slog.Error("scan pending delivery", "error", err)
-			return nil
+			return nil, fmtDatabase("scan pending delivery", err)
 		}
 		result = append(result, record)
 	}
 	if err := rows.Err(); err != nil {
-		slog.Error("iterate pending deliveries", "error", err, "installation_id", installationID)
-		return nil
+		return nil, fmtDatabase("iterate pending deliveries", err)
 	}
-	return result
+	return result, nil
 }
 
 // retryDelaySQL indexes the canonical domain schedule using the row's old

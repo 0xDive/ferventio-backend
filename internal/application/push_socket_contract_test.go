@@ -91,7 +91,10 @@ func TestPushSocketWireContract(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		records := queue.ListDeliveries(10)
+		records, err := queue.ListDeliveries(10)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(records) == 1 && records[0].Status == domain.DeliveryStatusAcked {
 			break
 		}

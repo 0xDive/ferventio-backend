@@ -80,7 +80,10 @@ func TestChannelStateCommitsAfterDurableFanout(t *testing.T) {
 	if title, _, initialized, err := state.ChannelStateChanges("channel", "new", "game"); err != nil || initialized || title {
 		t.Fatalf("successful retry did not commit new state: title=%v initialized=%v err=%v", title, initialized, err)
 	}
-	records := state.ListDeliveries(10)
+	records, err := state.ListDeliveries(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 2 || enqueues != 4 {
 		t.Fatalf("retry fanout: records=%d enqueues=%d", len(records), enqueues)
 	}

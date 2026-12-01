@@ -163,7 +163,7 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	if _, err := registrationStore.Get(installA1); err != nil {
 		t.Fatalf("failed revoke removed registration: %v", err)
 	}
-	if pending := deliveryStore.PendingForInstallation(installA1, 10, time.Now().UTC()); len(pending) != 1 {
+	if pending, err := deliveryStore.PendingForInstallation(installA1, 10, time.Now().UTC()); err != nil || len(pending) != 1 {
 		t.Fatalf("failed revoke removed queued delivery: %+v", pending)
 	}
 	server.store = registrationStore
@@ -206,14 +206,14 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 		if _, err := registrationStore.Get(installationID); !errors.Is(err, domain.ErrRegistrationNotFound) {
 			t.Fatalf("registration %s must be removed: %v", installationID, err)
 		}
-		if pending := deliveryStore.PendingForInstallation(installationID, 10, deliveryCheckAt); len(pending) != 0 {
+		if pending, err := deliveryStore.PendingForInstallation(installationID, 10, deliveryCheckAt); err != nil || len(pending) != 0 {
 			t.Fatalf("deliveries for %s must be removed: %+v", installationID, pending)
 		}
 	}
 	if _, err := registrationStore.Get(installB); err != nil {
 		t.Fatalf("other account registration must remain: %v", err)
 	}
-	if pending := deliveryStore.PendingForInstallation(installB, 10, deliveryCheckAt); len(pending) != 1 {
+	if pending, err := deliveryStore.PendingForInstallation(installB, 10, deliveryCheckAt); err != nil || len(pending) != 1 {
 		t.Fatalf("other account delivery must remain: %+v", pending)
 	}
 	revokeMu.Lock()

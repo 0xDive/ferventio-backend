@@ -36,13 +36,16 @@ func TestDeliveryStoreQueueAckAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := store.PendingForInstallation("device-1", 10, now); len(got) != 2 {
+	if got, err := store.PendingForInstallation("device-1", 10, now); err != nil || len(got) != 2 {
 		t.Fatalf("pending count = %d, want 2", len(got))
 	}
 	if err := store.AckThrough("device-1", "event-1", now.Add(2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	pending := store.PendingForInstallation("device-1", 10, now.Add(3*time.Second))
+	pending, err := store.PendingForInstallation("device-1", 10, now.Add(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(pending) != 1 || pending[0].EventID != "event-2" {
 		t.Fatalf("pending after resume = %#v", pending)
 	}

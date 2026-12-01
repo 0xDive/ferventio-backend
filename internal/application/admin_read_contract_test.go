@@ -21,6 +21,10 @@ func (s unreadableInbox) ListEventSubInbox(int) ([]domain.EventSubInboxRecord, e
 	return nil, s.err
 }
 
+func (s unreadableInbox) ListDeliveries(int) ([]domain.DeliveryRecord, error) {
+	return nil, s.err
+}
+
 type unreadableAudit struct {
 	domain.AuditRepository
 	err error
@@ -38,7 +42,7 @@ func TestAdminReadErrorsAreNotEmptySuccess(t *testing.T) {
 		Audit:      unreadableAudit{AuditRepository: memory.NewAuditStore(), err: cause},
 		Logger:     newDiscardLogger(),
 	})
-	for _, path := range []string{"/v1/admin/eventsub/inbox", "/v1/admin/audit"} {
+	for _, path := range []string{"/v1/admin/eventsub/inbox", "/v1/admin/audit", "/v1/admin/deliveries"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Header.Set("Authorization", "Bearer test-admin")
 		response := httptest.NewRecorder()

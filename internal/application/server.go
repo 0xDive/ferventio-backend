@@ -113,7 +113,7 @@ func New(deps Dependencies) *Server {
 		server.settingsSync = settingssync.New(deps.Settings, server.auditRecord)
 	}
 	hub := pushsocket.NewHub()
-	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, hub.SendNotification, server.auditRecord)
+	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, hub.SendNotification, server.auditRecord, logger)
 	server.socket = pushsocket.New(hub, server.authenticatePushDevice, server.dispatcher, server.auditRecord, logger, writeError)
 	processor := eventprocessor.New(deps.Registrations, deps.Deliveries, server.dispatcher.Enqueue, server.auditRecord, logger)
 	server.eventInbox = eventinbox.New(deps.Deliveries, processor.Process, server.auditRecord, logger)
@@ -574,7 +574,13 @@ func (s *Server) adminDeliveryHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := queryLimit(r, 200, 1_000)
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.deliveries.ListDeliveries(limit)})
+	records, err := s.deliveries.ListDeliveries(limit)
+	if err != nil {
+		s.log.Error("list delivery history", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "delivery history is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": records})
 }
 
 func (s *Server) adminAuditLog(w http.ResponseWriter, r *http.Request) {

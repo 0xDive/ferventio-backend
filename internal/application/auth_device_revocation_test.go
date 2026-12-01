@@ -143,10 +143,10 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 		t.Fatalf("other registration must remain: %v", err)
 	}
 	deliveryCheckAt := time.Now().UTC().Add(time.Second)
-	if pending := deliveryStore.PendingForInstallation(targetInstallation, 10, deliveryCheckAt); len(pending) != 0 {
+	if pending, err := deliveryStore.PendingForInstallation(targetInstallation, 10, deliveryCheckAt); err != nil || len(pending) != 0 {
 		t.Fatalf("target deliveries must be removed: %+v", pending)
 	}
-	if pending := deliveryStore.PendingForInstallation(otherInstallation, 10, deliveryCheckAt); len(pending) != 1 {
+	if pending, err := deliveryStore.PendingForInstallation(otherInstallation, 10, deliveryCheckAt); err != nil || len(pending) != 1 {
 		t.Fatalf("other deliveries must remain: %+v", pending)
 	}
 	records, err := auditStore.ListAudit(10)

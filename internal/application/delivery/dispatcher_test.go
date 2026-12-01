@@ -1,8 +1,12 @@
 package delivery
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,13 +44,16 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	}
 	deliveries := memory.NewDeliveryStore()
 	sender := &retryTestSender{failures: 1}
-	dispatcher := New(store, deliveries, sender, nil, func(domain.AuditRecord) {})
+	dispatcher := New(store, deliveries, sender, nil, func(domain.AuditRecord) {}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := dispatcher.Enqueue(stored, domain.Notification{
 		EventID: "event-1", Type: "mention", Title: "title", Body: "body",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	records := deliveries.ListDeliveries(10)
+	records, err := deliveries.ListDeliveries(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Status != domain.DeliveryStatusPending || records[0].AttemptCount != 1 {
 		t.Fatalf("after failure = %#v", records)
 	}
@@ -54,7 +61,10 @@ func TestDeliveryQueueRetriesNonSocketTransport(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	dispatcher.Flush("device-1")
 
-	records = deliveries.ListDeliveries(10)
+	records, err = deliveries.ListDeliveries(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Status != domain.DeliveryStatusAcked {
 		t.Fatalf("after retry = %#v", records)
 	}
@@ -96,12 +106,15 @@ func TestFlushPendingStopsAfterFirstTransportFailure(t *testing.T) {
 		}
 	}
 	sender := &retryTestSender{failures: 2}
-	dispatcher := New(store, deliveries, sender, nil, func(domain.AuditRecord) {})
+	dispatcher := New(store, deliveries, sender, nil, func(domain.AuditRecord) {}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	dispatcher.Flush(registration.InstallationID)
 	if sender.calls != 1 {
 		t.Fatalf("sender calls = %d, want 1 after first transport failure", sender.calls)
 	}
-	records := deliveries.ListDeliveries(10)
+	records, err := deliveries.ListDeliveries(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	attempted := 0
 	for _, record := range records {
 		if record.AttemptCount > 0 {
@@ -121,7 +134,7 @@ func TestEnqueueDeduplicatesAndPreservesNotification(t *testing.T) {
 	}
 	queue := memory.NewDeliveryStore()
 	sender := &retryTestSender{}
-	dispatcher := New(store, queue, sender, nil, func(domain.AuditRecord) {})
+	dispatcher := New(store, queue, sender, nil, func(domain.AuditRecord) {}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	notification := domain.Notification{EventID: "event", Type: "stream_online", Title: "title", Body: "first"}
 	if err := dispatcher.Enqueue(registration, notification); err != nil {
 		t.Fatal(err)
@@ -130,7 +143,10 @@ func TestEnqueueDeduplicatesAndPreservesNotification(t *testing.T) {
 	if err := dispatcher.Enqueue(registration, notification); err != nil {
 		t.Fatal(err)
 	}
-	records := queue.ListDeliveries(10)
+	records, err := queue.ListDeliveries(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Notification.Body != "first" || records[0].Status != domain.DeliveryStatusAcked || sender.calls != 1 {
 		t.Fatalf("duplicate changed durable delivery: records=%+v sends=%d", records, sender.calls)
 	}
@@ -156,16 +172,93 @@ func TestImmediateSocketAckRemainsTerminal(t *testing.T) {
 		calls++
 		dispatcher.Acknowledge(installationID, notification.EventID)
 		return nil
-	}, func(domain.AuditRecord) {})
+	}, func(domain.AuditRecord) {}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := dispatcher.Enqueue(registration, domain.Notification{EventID: "event", Body: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	records := queue.ListDeliveries(10)
+	records, err := queue.ListDeliveries(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Status != domain.DeliveryStatusAcked || records[0].AckedAt.IsZero() {
 		t.Fatalf("immediate ACK was overwritten: %+v", records)
 	}
 	dispatcher.Flush(registration.InstallationID)
 	if calls != 1 {
 		t.Fatalf("acknowledged notification sent %d times", calls)
+	}
+}
+
+type failingDeliveryStore struct {
+	domain.NotificationDeliveryRepository
+	readErr error
+	ackErr  error
+}
+
+func (s *failingDeliveryStore) PendingForInstallation(installationID string, limit int, now time.Time) ([]domain.DeliveryRecord, error) {
+	if s.readErr != nil {
+		return nil, s.readErr
+	}
+	return s.NotificationDeliveryRepository.PendingForInstallation(installationID, limit, now)
+}
+
+func (s *failingDeliveryStore) Ack(installationID, eventID string, at time.Time) error {
+	if s.ackErr != nil {
+		return s.ackErr
+	}
+	return s.NotificationDeliveryRepository.Ack(installationID, eventID, at)
+}
+
+func TestDeliveryReadFailurePreservesDurableEnqueue(t *testing.T) {
+	registrations := memory.NewRegistrationStore()
+	registration := domain.Registration{InstallationID: "device", DeviceSecret: "secret", Provider: "fcm"}
+	if err := registrations.Upsert(registration); err != nil {
+		t.Fatal(err)
+	}
+	durable := memory.NewDeliveryStore()
+	queue := &failingDeliveryStore{NotificationDeliveryRepository: durable, readErr: errors.New("read unavailable")}
+	sender := &retryTestSender{}
+	var logs bytes.Buffer
+	dispatcher := New(registrations, queue, sender, nil, func(domain.AuditRecord) {}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := dispatcher.Enqueue(registration, domain.Notification{EventID: "event", Body: "test"}); err != nil {
+		t.Fatalf("durable enqueue incorrectly failed: %v", err)
+	}
+	if sender.calls != 0 || !strings.Contains(logs.String(), "load pending notifications") {
+		t.Fatalf("read failure was not observable or attempted transport: %s", logs.String())
+	}
+	queue.readErr = nil
+	dispatcher.Flush(registration.InstallationID)
+	records, err := durable.ListDeliveries(10)
+	if err != nil || len(records) != 1 || records[0].Status != domain.DeliveryStatusAcked || sender.calls != 1 {
+		t.Fatalf("recovered delivery: %+v calls=%d err=%v", records, sender.calls, err)
+	}
+}
+
+func TestProviderAckWriteFailureDoesNotClaimSuccess(t *testing.T) {
+	registrations := memory.NewRegistrationStore()
+	registration := domain.Registration{InstallationID: "device", DeviceSecret: "secret", Provider: "fcm"}
+	if err := registrations.Upsert(registration); err != nil {
+		t.Fatal(err)
+	}
+	durable := memory.NewDeliveryStore()
+	queue := &failingDeliveryStore{NotificationDeliveryRepository: durable, ackErr: errors.New("ack unavailable")}
+	sender := &retryTestSender{}
+	var logs bytes.Buffer
+	var audit []domain.AuditRecord
+	dispatcher := New(registrations, queue, sender, nil, func(record domain.AuditRecord) {
+		audit = append(audit, record)
+	}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := dispatcher.Enqueue(registration, domain.Notification{EventID: "event", Body: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range audit {
+		if record.Status == "acked" {
+			t.Fatal("failed acknowledgement emitted successful audit")
+		}
+	}
+	records, err := durable.ListDeliveries(10)
+	if err != nil || len(records) != 1 || records[0].Status != domain.DeliveryStatusSent ||
+		!strings.Contains(logs.String(), "persist provider acknowledgement") {
+		t.Fatalf("failed ACK not preserved or logged: %+v err=%v logs=%s", records, err, logs.String())
 	}
 }

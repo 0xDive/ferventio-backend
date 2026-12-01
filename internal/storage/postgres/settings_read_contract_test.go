@@ -43,3 +43,14 @@ func TestInboxAndAuditReadFailuresAreNotEmptyResults(t *testing.T) {
 		t.Fatalf("closed database audit: %+v err=%v", records, err)
 	}
 }
+
+func TestDeliveryReadFailuresAreNotEmptyResults(t *testing.T) {
+	store := openIntegrationStorage(t, "")
+	store.Close()
+	if records, err := store.ListDeliveries(10); err == nil || len(records) != 0 {
+		t.Fatalf("closed database delivery history: %+v err=%v", records, err)
+	}
+	if records, err := store.PendingForInstallation("device", 10, time.Now().UTC()); err == nil || len(records) != 0 {
+		t.Fatalf("closed database pending deliveries: %+v err=%v", records, err)
+	}
+}
