@@ -15,15 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 const eventSubReplayWindow = 10 * time.Minute
-
-type queuedEventSub struct {
-	MessageID string
-	Envelope  domain.EventSubEnvelope
-}
 
 func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.EventSubSecret == "" {
@@ -84,30 +80,11 @@ func (s *Server) eventSubWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(challenge)
 	case "notification":
-		now := time.Now().UTC()
-		record, created, err := s.deliveries.EnqueueEventSub(messageID, envelope, now)
-		if err != nil {
+		if err := s.eventInbox.Accept(messageID, envelope, eventinbox.Webhook); err != nil {
 			s.log.Error("EventSub inbox persistence failed", "event_id", messageID, "error", err)
 			s.auditRecord(domain.AuditRecord{Action: "eventsub.enqueue", Status: "persist_failed", EventID: messageID, Detail: err.Error()})
 			writeError(w, http.StatusServiceUnavailable, "EventSub inbox is unavailable")
 			return
-		}
-		if created {
-			s.auditRecord(domain.AuditRecord{
-				Action:    "eventsub.enqueue",
-				Status:    "persisted",
-				EventID:   messageID,
-				ChannelID: envelope.ChannelID(),
-				Detail:    envelope.Subscription.Type,
-			})
-		}
-		if record.MessageID != "" && record.Status == domain.EventSubInboxStatusPending && !s.scheduleEventSub(record) {
-			s.auditRecord(domain.AuditRecord{
-				Action:  "eventsub.enqueue",
-				Status:  "persisted_waiting",
-				EventID: messageID,
-				Detail:  envelope.Subscription.Type,
-			})
 		}
 		// The event is already durable, so Twitch can safely stop retrying even if
 		// all in-memory workers are momentarily busy. The inbox drainer will pick it up.
@@ -167,78 +144,6 @@ func verifyEventSubMessage(secret, messageID, rawTimestamp, signature string, bo
 		return errors.New("EventSub signature mismatch")
 	}
 	return nil
-}
-
-func (s *Server) runEventSubWorker(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case queued := <-s.eventQueue:
-			s.handleQueuedEventSub(queued)
-		}
-	}
-}
-
-func (s *Server) runEventSubInboxDrainer(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	drain := func() {
-		for _, record := range s.deliveries.PendingEventSub(512, time.Now().UTC()) {
-			_ = s.scheduleEventSub(record)
-		}
-	}
-	drain()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			drain()
-		}
-	}
-}
-
-func (s *Server) scheduleEventSub(record domain.EventSubInboxRecord) bool {
-	if record.MessageID == "" || record.Status != domain.EventSubInboxStatusPending || !s.reserveEventSub(record.MessageID) {
-		return false
-	}
-	queued := queuedEventSub{MessageID: record.MessageID, Envelope: record.Envelope}
-	select {
-	case s.eventQueue <- queued:
-		return true
-	default:
-		s.releaseEventSub(record.MessageID)
-		return false
-	}
-}
-
-func (s *Server) handleQueuedEventSub(queued queuedEventSub) {
-	var processErr error
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			processErr = fmt.Errorf("panic: %v", recovered)
-			s.log.Error("EventSub worker panic", "event_id", queued.MessageID, "value", recovered)
-		}
-		s.releaseEventSub(queued.MessageID)
-		if processErr != nil {
-			if err := s.deliveries.MarkEventSubFailed(queued.MessageID, processErr, time.Now().UTC()); err != nil {
-				s.log.Error("EventSub retry state was not saved", "event_id", queued.MessageID, "error", err)
-			}
-			s.auditRecord(domain.AuditRecord{
-				Action:  "eventsub.process",
-				Status:  "failed",
-				EventID: queued.MessageID,
-				Detail:  processErr.Error(),
-			})
-			return
-		}
-		if err := s.deliveries.CompleteEventSub(queued.MessageID, time.Now().UTC()); err != nil {
-			s.log.Error("EventSub completion was not saved", "event_id", queued.MessageID, "error", err)
-			s.auditRecord(domain.AuditRecord{Action: "eventsub.process", Status: "completion_failed", EventID: queued.MessageID, Detail: err.Error()})
-		}
-	}()
-	processErr = s.processEventSubNotification(queued.MessageID, queued.Envelope)
 }
 
 func (s *Server) processEventSubNotification(messageID string, envelope domain.EventSubEnvelope) error {

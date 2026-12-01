@@ -17,25 +17,27 @@ const modulePath = "github.com/0xDive/ferventio-backend"
 // Package groups are explicit ownership boundaries, including any subpackages.
 // A new group needs an intentional policy change rather than an implicit edge.
 var allowedImports = map[string][]string{
-	"internal/domain":            {},
-	"internal/config":            {},
-	"internal/security":          {"internal/domain"},
-	"internal/application":       {"internal/config", "internal/domain", "internal/security"},
-	"internal/push":              {"internal/config", "internal/domain", "internal/security"},
-	"internal/storage/memory":    {"internal/config", "internal/domain", "internal/security"},
-	"internal/storage/postgres":  {"internal/config", "internal/domain", "internal/security"},
-	"cmd/ferventio-backend":      {"internal/application", "internal/config", "internal/domain", "internal/push", "internal/security", "internal/storage/postgres"},
-	"cmd/ferventio-migrate-json": {"internal/config", "internal/storage/postgres"},
-	"cmd/vapid":                  {},
+	"internal/domain":                 {},
+	"internal/config":                 {},
+	"internal/security":               {"internal/domain"},
+	"internal/application":            {"internal/application/eventinbox", "internal/config", "internal/domain", "internal/security"},
+	"internal/application/eventinbox": {"internal/domain"},
+	"internal/push":                   {"internal/config", "internal/domain", "internal/security"},
+	"internal/storage/memory":         {"internal/config", "internal/domain", "internal/security"},
+	"internal/storage/postgres":       {"internal/config", "internal/domain", "internal/security"},
+	"cmd/ferventio-backend":           {"internal/application", "internal/config", "internal/domain", "internal/push", "internal/security", "internal/storage/postgres"},
+	"cmd/ferventio-migrate-json":      {"internal/config", "internal/storage/postgres"},
+	"cmd/vapid":                       {},
 }
 
 func packageGroup(path string) string {
+	best := ""
 	for group := range allowedImports {
-		if path == group || strings.HasPrefix(path, group+"/") {
-			return group
+		if (path == group || strings.HasPrefix(path, group+"/")) && len(group) > len(best) {
+			best = group
 		}
 	}
-	return ""
+	return best
 }
 
 func importAllowed(source, target string, test bool) bool {
@@ -45,7 +47,7 @@ func importAllowed(source, target string, test bool) bool {
 	if source == target {
 		return true
 	}
-	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
+	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/application/eventinbox" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
 		return true
 	}
 	for _, allowed := range allowedImports[source] {
@@ -151,7 +153,7 @@ func checkImports(root string) ([]string, error) {
 					violations = append(violations, fmt.Sprintf("%s: forbidden import %s", relative, importPath))
 				}
 			}
-			if !isTest && (source == "internal/application" || source == "internal/storage/memory" || source == "internal/storage/postgres") {
+			if !isTest && (strings.HasPrefix(source, "internal/application") || source == "internal/storage/memory" || source == "internal/storage/postgres") {
 				for _, name := range canonicalReexports(file, canonicalOwners) {
 					violations = append(violations, fmt.Sprintf("%s: direct canonical re-export %s; use the owning package", relative, name))
 				}

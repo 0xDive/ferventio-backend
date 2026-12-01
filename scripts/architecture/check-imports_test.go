@@ -17,6 +17,11 @@ func TestImportPolicy(t *testing.T) {
 		{"internal/domain", "internal/config", false, false},
 		{"internal/config", "internal/security", false, false},
 		{"internal/application", "internal/domain", false, true},
+		{"internal/application", "internal/application/eventinbox", false, true},
+		{"internal/application/eventinbox", "internal/application", false, false},
+		{"internal/application/eventinbox", "internal/domain", false, true},
+		{"internal/application/eventinbox", "internal/storage/memory", false, false},
+		{"internal/application/eventinbox", "internal/storage/memory", true, true},
 		{"internal/application", "internal/storage/postgres", false, false},
 		{"internal/application", "internal/storage/memory", false, false},
 		{"internal/application", "internal/storage/memory", true, true},
@@ -109,5 +114,14 @@ type fixture = domain.Registration`,
 		if !strings.Contains(strings.Join(violations, "\n"), expected) {
 			t.Errorf("missing violation %q in %v", expected, violations)
 		}
+	}
+}
+
+func TestPackageGroupSelectsMostSpecificBoundary(t *testing.T) {
+	if got := packageGroup("internal/application/eventinbox"); got != "internal/application/eventinbox" {
+		t.Fatalf("nested capability resolved to %q", got)
+	}
+	if got := packageGroup("internal/application/eventinbox/worker"); got != "internal/application/eventinbox" {
+		t.Fatalf("nested capability descendant resolved to %q", got)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
@@ -32,10 +33,8 @@ type Server struct {
 	settingsSync                domain.SettingsSyncRepository
 	readiness                   domain.ReadinessChecker
 	hub                         *PushHub
-	eventQueue                  chan queuedEventSub
-	eventInFlight               map[string]struct{}
+	eventInbox                  *eventinbox.Inbox
 	eventSubReconcile           chan struct{}
-	eventMu                     sync.Mutex
 	eventSub                    *eventSubManager
 	flushLocks                  sync.Map
 	channelStateLocks           sync.Map
@@ -79,7 +78,7 @@ func New(deps Dependencies) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{
+	server := &Server{
 		cfg:               deps.Config,
 		store:             deps.Registrations,
 		authStore:         deps.Auth,
@@ -89,8 +88,6 @@ func New(deps Dependencies) *Server {
 		settingsSync:      deps.Settings,
 		readiness:         readiness,
 		hub:               NewPushHub(),
-		eventQueue:        make(chan queuedEventSub, 1_024),
-		eventInFlight:     map[string]struct{}{},
 		eventSubReconcile: make(chan struct{}, 1),
 		eventSub:          newEventSubManager(deps.Config),
 		metadata:          newTwitchMetadataClient(deps.Config),
@@ -119,15 +116,14 @@ func New(deps Dependencies) *Server {
 		},
 		log: logger,
 	}
+	server.eventInbox = eventinbox.New(deps.Deliveries, server.processEventSubNotification, server.auditRecord, logger)
+	return server
 }
 
 func (s *Server) RunBackgroundWorkers(ctx context.Context) {
 	go s.runDeliveryWorker(ctx)
 	go s.runEventSubReconciler(ctx)
-	go s.runEventSubInboxDrainer(ctx)
-	for index := 0; index < 4; index++ {
-		go s.runEventSubWorker(ctx)
-	}
+	go s.eventInbox.Run(ctx)
 	<-ctx.Done()
 }
 
@@ -530,22 +526,6 @@ func writeRawJSON(w http.ResponseWriter, status int, body []byte) {
 	_, _ = w.Write(body)
 }
 
-func (s *Server) reserveEventSub(messageID string) bool {
-	s.eventMu.Lock()
-	defer s.eventMu.Unlock()
-	if _, exists := s.eventInFlight[messageID]; exists {
-		return false
-	}
-	s.eventInFlight[messageID] = struct{}{}
-	return true
-}
-
-func (s *Server) releaseEventSub(messageID string) {
-	s.eventMu.Lock()
-	delete(s.eventInFlight, messageID)
-	s.eventMu.Unlock()
-}
-
 func (s *Server) auditRecord(record domain.AuditRecord) {
 	if s.audit == nil {
 		return
@@ -560,7 +540,7 @@ func (s *Server) adminEventSubInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := queryLimit(r, 200, 1_000)
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.deliveries.ListEventSubInbox(limit)})
+	writeJSON(w, http.StatusOK, map[string]any{"data": s.eventInbox.List(limit)})
 }
 
 func (s *Server) adminRetryEventSubInbox(w http.ResponseWriter, r *http.Request) {
@@ -572,20 +552,13 @@ func (s *Server) adminRetryEventSubInbox(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "message id is required")
 		return
 	}
-	if err := s.deliveries.RetryEventSub(messageID, time.Now().UTC()); err != nil {
+	if err := s.eventInbox.Retry(messageID); err != nil {
 		if errors.Is(err, domain.ErrRegistrationNotFound) {
 			writeError(w, http.StatusNotFound, "EventSub inbox item not found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "EventSub inbox item was not updated")
 		return
-	}
-	s.auditRecord(domain.AuditRecord{Action: "eventsub.retry", Status: "queued", EventID: messageID})
-	for _, record := range s.deliveries.PendingEventSub(1_000, time.Now().UTC()) {
-		if record.MessageID == messageID {
-			_ = s.scheduleEventSub(record)
-			break
-		}
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
 }

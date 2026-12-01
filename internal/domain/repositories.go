@@ -36,6 +36,16 @@ type AuthRepository interface {
 	DeleteCredentialIfUnused(credentialID string) error
 }
 
+// EventSubInboxRepository is the durable inbox port used by the EventSub worker.
+type EventSubInboxRepository interface {
+	EnqueueEventSub(messageID string, envelope EventSubEnvelope, now time.Time) (EventSubInboxRecord, bool, error)
+	PendingEventSub(limit int, now time.Time) []EventSubInboxRecord
+	ListEventSubInbox(limit int) []EventSubInboxRecord
+	CompleteEventSub(messageID string, completedAt time.Time) error
+	MarkEventSubFailed(messageID string, failure error, failedAt time.Time) error
+	RetryEventSub(messageID string, now time.Time) error
+}
+
 type DeliveryRepository interface {
 	Enqueue(record DeliveryRecord) (DeliveryRecord, bool, error)
 	ListDeliveries(limit int) []DeliveryRecord
@@ -45,12 +55,7 @@ type DeliveryRepository interface {
 	AckThrough(installationID, eventID string, ackedAt time.Time) error
 	Ack(installationID, eventID string, ackedAt time.Time) error
 	DeleteForInstallation(installationID string) (int, error)
-	EnqueueEventSub(messageID string, envelope EventSubEnvelope, now time.Time) (EventSubInboxRecord, bool, error)
-	PendingEventSub(limit int, now time.Time) []EventSubInboxRecord
-	ListEventSubInbox(limit int) []EventSubInboxRecord
-	CompleteEventSub(messageID string, completedAt time.Time) error
-	MarkEventSubFailed(messageID string, failure error, failedAt time.Time) error
-	RetryEventSub(messageID string, now time.Time) error
+	EventSubInboxRepository
 	HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) bool
 	SeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error)
 	ForgetEventSub(messageID string) error

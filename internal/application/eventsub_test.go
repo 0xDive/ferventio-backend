@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -80,15 +79,12 @@ func TestEventSubWebhookPersistsBeforeAcknowledgement(t *testing.T) {
 	body := `{"subscription":{"id":"sub-1","type":"stream.online","version":"1","status":"enabled","condition":{"broadcaster_user_id":"channel-1"}},"event":{"broadcaster_user_id":"channel-1","broadcaster_user_login":"channel"}}`
 	messageID := "message-persisted"
 	timestamp := now.Format(time.RFC3339Nano)
-	server := &Server{
-		cfg:           config.Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
-		deliveries:    memory.NewDeliveryStore(),
-		audit:         memory.NewAuditStore(),
-		eventQueue:    make(chan queuedEventSub, 1),
-		eventInFlight: map[string]struct{}{},
-		eventMu:       sync.Mutex{},
-		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
+	server := newTestServer(Dependencies{
+		Config:     config.Config{EventSubSecret: secret, RequestBodyMaxBytes: 64 << 10},
+		Deliveries: memory.NewDeliveryStore(),
+		Audit:      memory.NewAuditStore(),
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 
 	request := httptest.NewRequest(http.MethodPost, "/v1/eventsub/webhook", strings.NewReader(body))
 	request.Header.Set("Twitch-Eventsub-Message-Id", messageID)

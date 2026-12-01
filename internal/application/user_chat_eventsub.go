@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"golang.org/x/net/websocket"
 )
@@ -536,22 +537,8 @@ func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
 		return errors.New("user chat EventSub message ID is missing")
 	}
 
-	now := time.Now().UTC()
-	record, created, err := s.deliveries.EnqueueEventSub(messageID, envelope, now)
-	if err != nil {
+	if err := s.eventInbox.Accept(messageID, envelope, eventinbox.UserChat); err != nil {
 		return fmt.Errorf("persist user chat EventSub event: %w", err)
-	}
-	if created {
-		s.auditRecord(domain.AuditRecord{
-			Action:    "eventsub.websocket.enqueue",
-			Status:    "persisted",
-			EventID:   messageID,
-			ChannelID: envelope.BroadcasterID(),
-			Detail:    envelope.Subscription.Type,
-		})
-	}
-	if record.MessageID != "" && record.Status == domain.EventSubInboxStatusPending {
-		_ = s.scheduleEventSub(record)
 	}
 	return nil
 }

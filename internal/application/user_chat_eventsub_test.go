@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/0xDive/ferventio-backend/internal/config"
@@ -81,14 +80,11 @@ func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
 
 func TestEnqueueUserChatEventDeduplicatesAcrossUserSessions(t *testing.T) {
 	deliveries := memory.NewDeliveryStore()
-	server := &Server{
-		deliveries:    deliveries,
-		audit:         memory.NewAuditStore(),
-		eventQueue:    make(chan queuedEventSub, 4),
-		eventInFlight: map[string]struct{}{},
-		eventMu:       sync.Mutex{},
-		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
+	server := newTestServer(Dependencies{
+		Deliveries: deliveries,
+		Audit:      memory.NewAuditStore(),
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	message := userChatWebSocketMessage{}
 	message.Metadata.MessageID = "transport-message-a"
 	message.Metadata.SubscriptionType = "channel.chat.message"
