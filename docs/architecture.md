@@ -9,15 +9,16 @@ Ferventio Backend is a single Go service for the Android and iOS clients. Postgr
 | `cmd/ferventio-backend` | Load config, open PostgreSQL, construct push sender and application, manage HTTP and worker lifetime | application, config, push, postgres |
 | `cmd/ferventio-migrate-json` | Explicit one-time import of legacy data through PostgreSQL | config, postgres |
 | `cmd/vapid` | Generate VAPID keys | none |
-| `internal/domain` | Shared models, errors, repository interfaces, retry schedule/failure threshold and audit normalization; no I/O | none |
+| `internal/domain` | Shared models, errors, repository interfaces, notification routing/preferences, retry policy and audit normalization; no I/O | none |
 | `internal/config` | Environment and dotenv resolution, validation and defaults | none |
 | `internal/security` | Credential hashing, secret comparison, AES-GCM construction, purpose-bound encryption and outbound HTTPS safety | domain |
-| `internal/application` | HTTP handlers, Twitch OAuth, EventSub, notifications, settings sync, rate limiting, worker coordination | config, domain, security |
+| `internal/application` | HTTP handlers, Twitch OAuth and transport adapters, delivery orchestration, settings sync, rate limiting, worker coordination | config, domain, security, eventinbox |
+| `internal/application/eventinbox` | Durable EventSub ingestion, local queue/reservations, worker and retry lifecycle | domain |
 | `internal/push` | FCM, APNs and UnifiedPush/Web Push adapters | config, domain, security |
 | `internal/storage/postgres` | Durable repository implementations, transactions, migrations, legacy import | config, domain, security |
 | `internal/storage/memory` | Isolated test adapters, never a production fallback | config, domain, security |
 
-The table shows direct package relationships, not every allowed edge. The machine-readable policy in [check-imports.go](../scripts/architecture/check-imports.go) is authoritative for allowed imports. The CI and local architecture entry point is [check-package-boundaries.sh](../scripts/architecture/check-package-boundaries.sh); it parses Go source (including build-tagged files), distinguishes production from tests, rejects internal dot imports and direct canonical re-exports in production application/storage packages, and retains the SQL and Compose checks. The architecture gate also requires the Docker builder Go version to match the explicit go.mod toolchain directive. The Go compiler rejects package cycles. Cross-group edges must not be added without an explicit policy decision. Test-only memory imports are allowed in application, PostgreSQL contract tests and the backend command's tests.
+The table shows direct package relationships, not every allowed edge. The machine-readable policy in [check-imports.go](../scripts/architecture/check-imports.go) is authoritative for allowed imports. The CI and local architecture entry point is [check-package-boundaries.sh](../scripts/architecture/check-package-boundaries.sh); it parses Go source (including build-tagged files), distinguishes production from tests, rejects internal dot imports and direct canonical re-exports in production application/storage packages, and retains the SQL and Compose checks. The architecture gate also requires the Docker builder Go version to match the explicit go.mod toolchain directive. The Go compiler rejects package cycles. Cross-group edges must not be added without an explicit policy decision. Nested capability groups are resolved by the most specific package prefix; eventinbox may not import its parent application package. Test-only memory imports are allowed in application, eventinbox, PostgreSQL contract tests and the backend command's tests.
 
 Production construction is `application.New(application.Dependencies{...})` with concrete repositories supplied by the caller. Focused application tests use `newTestServer` in a `_test.go` file. The application must never open or select a concrete repository. In-memory test fixtures are constructed with `New*Store` and do not accept filesystem paths. Compile-time assertions on all repository implementations supplement the package dependency checks.
 
@@ -26,8 +27,9 @@ Production construction is `application.New(application.Dependencies{...})` with
 | Capability / state | Authority | Application entry points and lifetime |
 | --- | --- | --- |
 | OAuth credentials, pending state, handoffs, sessions, device/account revocation | domain auth models and ports; PostgreSQL auth tables | `auth_handlers.go`, `twitch_oauth.go`; credential refresh coordination is process-local |
-| Registration and per-channel notification rules/mutes | domain Registration; PostgreSQL registrations | `server.go`, `eventsub.go`, `user_chat_eventsub.go` |
-| EventSub inbox, deduplication and channel notification state | PostgreSQL delivery repository; domain retry schedule and failure threshold | `eventsub.go`, `eventsub_subscriptions.go`, `user_chat_eventsub.go`; local queue, in-flight tracking, reconciliation signals and locks |
+| Registration and per-channel notification rules/mutes | `domain/notification_preferences.go`, `domain/notification_rules.go`; PostgreSQL registrations | HTTP registration adapter and both EventSub subscription planners use the domain policy |
+| EventSub inbox and local scheduling | PostgreSQL `EventSubInboxRepository`; domain retry policy | `application/eventinbox`: queue, in-flight reservations, workers, durable completion/failure; webhook and user chat ingress share Accept |
+| EventSub notification routing and channel state | domain routing policy; PostgreSQL channel notification state | `eventsub.go` coordinates state changes and delivery; user-chat manager owns its transport sessions and consumes explicit dependencies |
 | Notification delivery and acknowledgements | PostgreSQL delivery records; domain retry schedule and failure threshold | `delivery_dispatch.go`, `push_socket.go`; active socket connections and flush locks live in process |
 | External push transport | push sender implementations | FCM, APNs, UnifiedPush; provider clients and APNs provider token cache live in process |
 | Settings snapshots and revision history | domain SettingsSyncSnapshot and PostgreSQL settings repository | `sync_handlers.go`; revision conflicts and restore |
@@ -37,6 +39,12 @@ Production construction is `application.New(application.Dependencies{...})` with
 | Deployment config and secrets | `internal/config`, with documented environment interface | Loaded at startup; example file and Compose are deployment inputs, not alternate business-rule implementations |
 
 The memory adapters simulate repository behavior for tests; they are not another authority for durable state. The shared [repository contract tests](../internal/storage/postgres/repository_contract_test.go) exercise both implementations through the same domain interfaces, covering registration and settings as well as delivery/EventSub retry, auth sessions and device revocation, channel state, and audit. Coverage is not exhaustive. Registration snapshots are detached from stored mutable state and redact secrets. A settings put with the current content hash is idempotent after revision validation; restore creates a new revision, even if the restored content is already current. The legacy JSON import is a real compatibility contract, not an active storage backend. Its versioned file envelopes are private to `legacy_import.go`; runtime memory state has no file version or persistence API. Historical JSON key fixtures verify the decoding boundary.
+
+## Notification policy and EventSub lifecycle
+
+Notification preferences are normalized before authorization/persistence. Unknown rule names and legacy empty global configuration remain supported; an explicitly present empty per-channel override disables notifications. Subscription planning checks configured rules, whereas delivery evaluates mute expiry at an explicit instant. Webhook and WebSocket ingress converge on the same inbox; notification mapping is pure domain logic.
+
+The inbox owns the bounded queue and local reservations, accepts an explicit repository port, and invokes an injected processor. It acknowledges successful persistence independently of local queue capacity, honors persisted availability/expiry, and retains reservations through completion/failure writes. This is process-local coordination, not distributed claiming or an exactly-once guarantee. Recipient authorization for moderator/broadcaster-scoped events requires a separate compatibility/security review; do not infer delivery permissions solely from the subscription planner.
 
 ## PostgreSQL and external contracts
 
@@ -50,4 +58,4 @@ The HTTP API is versioned under `/v1`. Service semantic versions do not renumber
 
 Database uniqueness constraints protect durable deduplication and settings revisions, but rate limiting and reconciliation coordination remain process-local. Use one replica during the beta. Horizontal scaling, auth-key rotation and breaking data migrations are separate product/operational decisions. See [operations.md](operations.md).
 
-For governance history, reviewed deviations and the next work packages, see [architecture-convergence.md](architecture-convergence.md). Decisions are recorded in [ADR 0001](adr/0001-explicit-adapters-and-canonical-primitives.md) [ADR 0002](adr/0002-canonical-domain-and-repository-contracts.md), and [ADR 0003](adr/0003-atomic-repository-policy-and-legacy-boundary.md).
+For governance history, reviewed deviations and the next work packages, see [architecture-convergence.md](architecture-convergence.md). Decisions are recorded in [ADR 0001](adr/0001-explicit-adapters-and-canonical-primitives.md), [ADR 0002](adr/0002-canonical-domain-and-repository-contracts.md), [ADR 0003](adr/0003-atomic-repository-policy-and-legacy-boundary.md), and [ADR 0004](adr/0004-notification-policy-and-eventinbox.md).
