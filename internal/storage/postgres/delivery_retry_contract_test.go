@@ -232,3 +232,83 @@ func checkChannelStateContract(t *testing.T, store domain.DeliveryRepository, id
 		t.Fatalf("updated channel state: title=%v game=%v initialized=%v err=%v", title, game, initialized, err)
 	}
 }
+
+// A late transport completion must not undo an earlier ACK or a terminal
+// expiry. The test deliberately orders these operations as a racing socket
+// reader and transport sender can order them.
+func TestDeliveryTerminalStateContract(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		checkDeliveryTerminalStateContract(t, memory.NewDeliveryStore())
+	})
+	t.Run("postgres", func(t *testing.T) {
+		checkDeliveryTerminalStateContract(t, openIntegrationStorage(t, ""))
+	})
+}
+
+func checkDeliveryTerminalStateContract(t *testing.T, store domain.NotificationDeliveryRepository) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	installation := fmt.Sprintf("contract-terminal-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		if _, err := store.DeleteForInstallation(installation); err != nil {
+			t.Errorf("clean deliveries: %v", err)
+		}
+	})
+	for _, terminal := range []string{domain.DeliveryStatusAcked, domain.DeliveryStatusDead} {
+		t.Run(terminal, func(t *testing.T) {
+			id := installation + "-" + terminal
+			record, created, err := store.Enqueue(domain.DeliveryRecord{
+				ID:             id,
+				EventID:        terminal,
+				InstallationID: installation,
+				Notification:   domain.Notification{Title: "test", Body: "test"},
+				CreatedAt:      now,
+				AvailableAt:    now,
+				ExpiresAt:      now.Add(time.Hour),
+			})
+			if err != nil || !created {
+				t.Fatalf("enqueue: created=%v err=%v", created, err)
+			}
+			if terminal == domain.DeliveryStatusAcked {
+				err = store.Ack(installation, record.EventID, now.Add(time.Second))
+			} else {
+				err = store.MarkFailed(id, errors.New("expired"), record.ExpiresAt)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			load := func() domain.DeliveryRecord {
+				t.Helper()
+				for _, item := range store.ListDeliveries(1000) {
+					if item.ID == id {
+						return item
+					}
+				}
+				t.Fatal("terminal record missing")
+				return domain.DeliveryRecord{}
+			}
+			before := load()
+			if before.Status != terminal {
+				t.Fatalf("expected terminal state %q, got %+v", terminal, before)
+			}
+			if err := store.MarkSent(id, now.Add(2*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.MarkFailed(id, errors.New("late failure"), now.Add(3*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			after := load()
+			if after.Status != before.Status || after.AttemptCount != before.AttemptCount ||
+				after.LastError != before.LastError || !after.AckedAt.Equal(before.AckedAt) ||
+				!after.SentAt.Equal(before.SentAt) || !after.AvailableAt.Equal(before.AvailableAt) {
+				t.Fatalf("late attempt changed terminal state: before=%+v after=%+v", before, after)
+			}
+		})
+	}
+	if err := store.MarkSent(installation+"-missing", now); !errors.Is(err, domain.ErrRegistrationNotFound) {
+		t.Fatalf("missing sent transition: %v", err)
+	}
+	if err := store.MarkFailed(installation+"-missing", nil, now); !errors.Is(err, domain.ErrRegistrationNotFound) {
+		t.Fatalf("missing failed transition: %v", err)
+	}
+}

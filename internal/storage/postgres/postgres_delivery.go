@@ -160,19 +160,27 @@ const retryDelaySQL = `make_interval(secs => ($3::integer[])[LEAST(GREATEST(atte
 // Both failure updates bind the same schedule and maximum-attempt policy.
 const retryExhaustedSQL = `attempt_count + 1 >= $5 OR $2 >= expires_at`
 
+// MarkSent cannot reopen a delivery that was already acknowledged or expired
+// while the transport was sending. The statement distinguishes a terminal
+// no-op from a genuinely missing record without a read-before-update race.
 func (s *PostgresStorage) MarkSent(id string, sentAt time.Time) error {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
-	command, err := s.pool.Exec(ctx, `
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		WITH updated AS (
 		UPDATE deliveries SET
 			status = 'sent', attempt_count = attempt_count + 1,
 			sent_at = $2, last_error = '',
 			available_at = $2::timestamptz + `+retryDelaySQL+`
-		WHERE id = $1`, id, sentAt, domain.DeliveryRetryScheduleSeconds())
+		WHERE id = $1 AND status IN ('pending', 'sent')
+		RETURNING 1
+		)
+		SELECT EXISTS (SELECT 1 FROM updated) OR EXISTS (SELECT 1 FROM deliveries WHERE id = $1)`, id, sentAt, domain.DeliveryRetryScheduleSeconds()).Scan(&exists)
 	if err != nil {
 		return fmtDatabase("mark delivery sent", err)
 	}
-	if command.RowsAffected() == 0 {
+	if !exists {
 		return domain.ErrRegistrationNotFound
 	}
 	return nil
@@ -185,7 +193,9 @@ func (s *PostgresStorage) MarkFailed(id string, failure error, failedAt time.Tim
 	}
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
-	command, err := s.pool.Exec(ctx, `
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		WITH updated AS (
 		UPDATE deliveries SET
 			attempt_count = attempt_count + 1,
 			last_error = $4,
@@ -194,11 +204,14 @@ func (s *PostgresStorage) MarkFailed(id string, failure error, failedAt time.Tim
 				WHEN `+retryExhaustedSQL+` THEN available_at
 				ELSE $2::timestamptz + `+retryDelaySQL+`
 			END
-		WHERE id = $1`, id, failedAt, domain.DeliveryRetryScheduleSeconds(), message, domain.DeliveryFailureMaxAttempts)
+		WHERE id = $1 AND status IN ('pending', 'sent')
+		RETURNING 1
+		)
+		SELECT EXISTS (SELECT 1 FROM updated) OR EXISTS (SELECT 1 FROM deliveries WHERE id = $1)`, id, failedAt, domain.DeliveryRetryScheduleSeconds(), message, domain.DeliveryFailureMaxAttempts).Scan(&exists)
 	if err != nil {
 		return fmtDatabase("mark delivery failed", err)
 	}
-	if command.RowsAffected() == 0 {
+	if !exists {
 		return domain.ErrRegistrationNotFound
 	}
 	return nil

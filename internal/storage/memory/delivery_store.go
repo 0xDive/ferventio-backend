@@ -128,6 +128,9 @@ func (s *DeliveryStore) MarkSent(id string, sentAt time.Time) error {
 	if !ok {
 		return domain.ErrRegistrationNotFound
 	}
+	if record.Status == domain.DeliveryStatusAcked || record.Status == domain.DeliveryStatusDead {
+		return nil
+	}
 	record.Status = domain.DeliveryStatusSent
 	record.AttemptCount++
 	record.SentAt = sentAt
@@ -143,6 +146,9 @@ func (s *DeliveryStore) MarkFailed(id string, failure error, failedAt time.Time)
 	record, ok := s.state.Records[id]
 	if !ok {
 		return domain.ErrRegistrationNotFound
+	}
+	if record.Status == domain.DeliveryStatusAcked || record.Status == domain.DeliveryStatusDead {
+		return nil
 	}
 	record.AttemptCount++
 	record.LastError = ""

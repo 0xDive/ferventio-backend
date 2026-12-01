@@ -161,3 +161,34 @@ func TestInstallationLocksAreReclaimed(t *testing.T) {
 		t.Fatalf("idle installation locks leaked: %v", dispatcher.locks)
 	}
 }
+
+func TestImmediateSocketAckRemainsTerminal(t *testing.T) {
+	registrations := memory.NewRegistrationStore()
+	registration := domain.Registration{
+		InstallationID: "device",
+		DeviceSecret:   "secret",
+		Provider:       "embedded_socket",
+	}
+	if err := registrations.Upsert(registration); err != nil {
+		t.Fatal(err)
+	}
+	queue := memory.NewDeliveryStore()
+	var dispatcher *Dispatcher
+	var calls int
+	dispatcher = New(registrations, queue, nil, func(installationID string, notification domain.Notification) error {
+		calls++
+		dispatcher.Acknowledge(installationID, notification.EventID)
+		return nil
+	}, func(domain.AuditRecord) {})
+	if err := dispatcher.Enqueue(registration, domain.Notification{EventID: "event", Body: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	records := queue.ListDeliveries(10)
+	if len(records) != 1 || records[0].Status != domain.DeliveryStatusAcked || records[0].AckedAt.IsZero() {
+		t.Fatalf("immediate ACK was overwritten: %+v", records)
+	}
+	dispatcher.Flush(registration.InstallationID)
+	if calls != 1 {
+		t.Fatalf("acknowledged notification sent %d times", calls)
+	}
+}
