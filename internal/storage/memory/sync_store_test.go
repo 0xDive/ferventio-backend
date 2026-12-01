@@ -21,7 +21,7 @@ func TestSettingsSyncStoreConflictHistoryAndRestore(t *testing.T) {
 	if err != nil || second.Revision != 2 {
 		t.Fatalf("second put: snapshot=%+v err=%v", second, err)
 	}
-	if history := store.History("user"); len(history) != 2 || history[0].Revision != 2 || history[1].Revision != 1 {
+	if history, err := store.History("user"); err != nil || len(history) != 2 || history[0].Revision != 2 || history[1].Revision != 1 {
 		t.Fatalf("unexpected history: %+v", history)
 	}
 	restored, err := store.Restore("user", "device-b", 1)

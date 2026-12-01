@@ -141,8 +141,11 @@ func TestSettingsSyncRepositoryContract(t *testing.T) {
 
 func checkSettingsContract(t *testing.T, store domain.SettingsSyncRepository, userID string) {
 	t.Helper()
-	if _, ok := store.Current(userID); ok {
-		t.Fatal("new user already has a settings snapshot")
+	if _, ok, err := store.Current(userID); ok || err != nil {
+		t.Fatalf("new user: found=%v err=%v", ok, err)
+	}
+	if history, err := store.History(userID); err != nil || len(history) != 0 {
+		t.Fatalf("new user history: %v err=%v", history, err)
 	}
 	first, err := store.Put(userID, "a", 0, false, "test", "hash-a", json.RawMessage(`{"value":1}`))
 	if err != nil || first.Revision != 1 {
@@ -174,10 +177,13 @@ func checkSettingsContract(t *testing.T, store domain.SettingsSyncRepository, us
 	if _, err := store.Restore(userID, "a", 99); !errors.Is(err, domain.ErrSettingsSyncRevisionNotFound) {
 		t.Fatalf("missing revision: %v", err)
 	}
-	if current, ok := store.Current(userID); !ok || current.Revision != 4 {
-		t.Fatalf("current revision: %d found=%v", current.Revision, ok)
+	if current, ok, err := store.Current(userID); err != nil || !ok || current.Revision != 4 {
+		t.Fatalf("current revision: %d found=%v err=%v", current.Revision, ok, err)
 	}
-	history := store.History(userID)
+	history, err := store.History(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(history) != 4 {
 		t.Fatalf("history length=%d, want 4", len(history))
 	}

@@ -3,6 +3,7 @@ package application
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -76,7 +77,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	syncStore := memory.NewSettingsSyncStore()
+	syncStore := &settingsReadFailureStore{SettingsSyncRepository: memory.NewSettingsSyncStore()}
 	server := newTestServer(Dependencies{
 		Config:   config.Config{AuthSessionTTL: time.Hour},
 		Auth:     authStore,
@@ -178,6 +179,37 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if !bytes.Equal(restored.Payload, payload1) {
 		t.Fatalf("restored portable v2 payload changed: got=%s want=%s", restored.Payload, payload1)
 	}
+
+	// A database failure is neither an empty account nor a successful history.
+	syncStore.err = errors.New("storage unavailable")
+	for _, path := range []string{"/v1/sync/settings", "/v1/sync/settings/history"} {
+		response := do(http.MethodGet, path, nil)
+		if response.Code != http.StatusInternalServerError {
+			t.Fatalf("failed read %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		if strings.Contains(response.Body.String(), syncStore.err.Error()) {
+			t.Fatal("internal storage error leaked to client")
+		}
+	}
+}
+
+type settingsReadFailureStore struct {
+	domain.SettingsSyncRepository
+	err error
+}
+
+func (s *settingsReadFailureStore) Current(userID string) (domain.SettingsSyncSnapshot, bool, error) {
+	if s.err != nil {
+		return domain.SettingsSyncSnapshot{}, false, s.err
+	}
+	return s.SettingsSyncRepository.Current(userID)
+}
+
+func (s *settingsReadFailureStore) History(userID string) ([]domain.SettingsSyncSnapshot, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.SettingsSyncRepository.History(userID)
 }
 
 func settingsSyncPutBody(t *testing.T, baseRevision int64, force bool, payload json.RawMessage) []byte {

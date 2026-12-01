@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"hash/fnv"
-	"log/slog"
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/jackc/pgx/v5"
 )
 
-func (s *PostgresStorage) Current(userID string) (domain.SettingsSyncSnapshot, bool) {
+func (s *PostgresStorage) Current(userID string) (domain.SettingsSyncSnapshot, bool, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	snapshot, err := scanSettingsSyncSnapshot(s.pool.QueryRow(ctx, `
@@ -21,13 +20,12 @@ func (s *PostgresStorage) Current(userID string) (domain.SettingsSyncSnapshot, b
 		WHERE user_id = $1
 		ORDER BY revision DESC LIMIT 1`, userID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.SettingsSyncSnapshot{}, false
+		return domain.SettingsSyncSnapshot{}, false, nil
 	}
 	if err != nil {
-		slog.Error("load current settings snapshot", "error", err, "user_id", userID)
-		return domain.SettingsSyncSnapshot{}, false
+		return domain.SettingsSyncSnapshot{}, false, fmtDatabase("load current settings snapshot", err)
 	}
-	return snapshot, true
+	return snapshot, true, nil
 }
 
 func (s *PostgresStorage) Put(
@@ -78,22 +76,8 @@ func (s *PostgresStorage) Put(
 		ContentHash:             contentHash,
 		Payload:                 append(json.RawMessage(nil), payload...),
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO settings_sync_snapshots (
-			user_id, revision, updated_at, updated_by_installation_id,
-			app_version, content_hash, payload
-		) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`,
-		userID, next.Revision, next.UpdatedAt, installationID, appVersion, contentHash, []byte(payload),
-	); err != nil {
-		return domain.SettingsSyncSnapshot{}, fmtDatabase("insert settings snapshot", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM settings_sync_snapshots
-		WHERE user_id = $1 AND revision NOT IN (
-			SELECT revision FROM settings_sync_snapshots
-			WHERE user_id = $1 ORDER BY revision DESC LIMIT $2
-		)`, userID, domain.MaxSettingsSyncHistory+1); err != nil {
-		return domain.SettingsSyncSnapshot{}, fmtDatabase("trim settings snapshots", err)
+	if err := appendSettingsSnapshot(ctx, tx, userID, next); err != nil {
+		return domain.SettingsSyncSnapshot{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.SettingsSyncSnapshot{}, fmtDatabase("commit settings sync", err)
@@ -101,7 +85,7 @@ func (s *PostgresStorage) Put(
 	return next, nil
 }
 
-func (s *PostgresStorage) History(userID string) []domain.SettingsSyncSnapshot {
+func (s *PostgresStorage) History(userID string) ([]domain.SettingsSyncSnapshot, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	rows, err := s.pool.Query(ctx, `
@@ -111,24 +95,21 @@ func (s *PostgresStorage) History(userID string) []domain.SettingsSyncSnapshot {
 		ORDER BY revision DESC
 		LIMIT $2`, userID, domain.MaxSettingsSyncHistory+1)
 	if err != nil {
-		slog.Error("list settings snapshots", "error", err, "user_id", userID)
-		return nil
+		return nil, fmtDatabase("list settings snapshots", err)
 	}
 	defer rows.Close()
 	result := make([]domain.SettingsSyncSnapshot, 0, domain.MaxSettingsSyncHistory+1)
 	for rows.Next() {
 		snapshot, err := scanSettingsSyncSnapshot(rows)
 		if err != nil {
-			slog.Error("scan settings snapshot", "error", err)
-			return nil
+			return nil, fmtDatabase("scan settings snapshot", err)
 		}
 		result = append(result, snapshot)
 	}
 	if err := rows.Err(); err != nil {
-		slog.Error("iterate settings snapshots", "error", err, "user_id", userID)
-		return nil
+		return nil, fmtDatabase("iterate settings snapshots", err)
 	}
-	return result
+	return result, nil
 }
 
 func (s *PostgresStorage) Restore(
@@ -170,15 +151,27 @@ func (s *PostgresStorage) Restore(
 		ContentHash:             source.ContentHash,
 		Payload:                 append(json.RawMessage(nil), source.Payload...),
 	}
+	if err := appendSettingsSnapshot(ctx, tx, userID, next); err != nil {
+		return domain.SettingsSyncSnapshot{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.SettingsSyncSnapshot{}, fmtDatabase("commit restored settings snapshot", err)
+	}
+	return next, nil
+}
+
+// appendSettingsSnapshot is the sole live revision insert/retention path.
+// The caller holds the user transaction lock and owns commit/rollback.
+func appendSettingsSnapshot(ctx context.Context, tx pgx.Tx, userID string, next domain.SettingsSyncSnapshot) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO settings_sync_snapshots (
 			user_id, revision, updated_at, updated_by_installation_id,
 			app_version, content_hash, payload
 		) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`,
-		userID, next.Revision, next.UpdatedAt, installationID,
+		userID, next.Revision, next.UpdatedAt, next.UpdatedByInstallationID,
 		next.AppVersion, next.ContentHash, []byte(next.Payload),
 	); err != nil {
-		return domain.SettingsSyncSnapshot{}, fmtDatabase("insert restored settings snapshot", err)
+		return fmtDatabase("insert settings snapshot", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM settings_sync_snapshots
@@ -186,12 +179,9 @@ func (s *PostgresStorage) Restore(
 			SELECT revision FROM settings_sync_snapshots
 			WHERE user_id = $1 ORDER BY revision DESC LIMIT $2
 		)`, userID, domain.MaxSettingsSyncHistory+1); err != nil {
-		return domain.SettingsSyncSnapshot{}, fmtDatabase("trim restored settings snapshots", err)
+		return fmtDatabase("trim settings snapshots", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.SettingsSyncSnapshot{}, fmtDatabase("commit restored settings snapshot", err)
-	}
-	return next, nil
+	return nil
 }
 
 func lockSettingsSyncUser(ctx context.Context, tx pgx.Tx, userID string) error {

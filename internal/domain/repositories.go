@@ -77,9 +77,9 @@ type AuditRepository interface {
 }
 
 type SettingsSyncRepository interface {
-	Current(userID string) (SettingsSyncSnapshot, bool)
+	Current(userID string) (SettingsSyncSnapshot, bool, error)
 	Put(userID, installationID string, baseRevision int64, force bool, appVersion, contentHash string, payload json.RawMessage) (SettingsSyncSnapshot, error)
-	History(userID string) []SettingsSyncSnapshot
+	History(userID string) ([]SettingsSyncSnapshot, error)
 	Restore(userID, installationID string, revision int64) (SettingsSyncSnapshot, error)
 }
 

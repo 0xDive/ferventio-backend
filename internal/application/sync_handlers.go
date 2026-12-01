@@ -31,7 +31,12 @@ func (s *Server) getSettingsSync(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	snapshot, exists := s.settingsSync.Current(credential.UserID)
+	snapshot, exists, err := s.settingsSync.Current(credential.UserID)
+	if err != nil {
+		s.log.Error("load current settings snapshot", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load settings snapshot")
+		return
+	}
 	if !exists {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -100,7 +105,12 @@ func (s *Server) getSettingsSyncHistory(w http.ResponseWriter, r *http.Request) 
 		AppVersion              string    `json:"appVersion,omitempty"`
 		ContentHash             string    `json:"contentHash"`
 	}
-	history := s.settingsSync.History(credential.UserID)
+	history, err := s.settingsSync.History(credential.UserID)
+	if err != nil {
+		s.log.Error("list settings snapshots", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load settings history")
+		return
+	}
 	result := make([]historyEntry, 0, len(history))
 	for _, snapshot := range history {
 		result = append(result, historyEntry{

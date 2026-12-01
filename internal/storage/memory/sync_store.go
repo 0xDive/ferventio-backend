@@ -29,14 +29,14 @@ func NewSettingsSyncStore() *SettingsSyncStore {
 	}
 }
 
-func (s *SettingsSyncStore) Current(userID string) (domain.SettingsSyncSnapshot, bool) {
+func (s *SettingsSyncStore) Current(userID string) (domain.SettingsSyncSnapshot, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state, ok := s.users[userID]
 	if !ok || state.Current == nil {
-		return domain.SettingsSyncSnapshot{}, false
+		return domain.SettingsSyncSnapshot{}, false, nil
 	}
-	return cloneSettingsSyncSnapshot(*state.Current), true
+	return cloneSettingsSyncSnapshot(*state.Current), true, nil
 }
 
 func (s *SettingsSyncStore) Put(
@@ -115,12 +115,12 @@ func (s *SettingsSyncStore) appendRevisionLocked(
 	return cloneSettingsSyncSnapshot(next)
 }
 
-func (s *SettingsSyncStore) History(userID string) []domain.SettingsSyncSnapshot {
+func (s *SettingsSyncStore) History(userID string) ([]domain.SettingsSyncSnapshot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	userState, ok := s.users[userID]
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	result := make([]domain.SettingsSyncSnapshot, 0, len(userState.History)+1)
 	if userState.Current != nil {
@@ -130,7 +130,7 @@ func (s *SettingsSyncStore) History(userID string) []domain.SettingsSyncSnapshot
 		result = append(result, cloneSettingsSyncSnapshot(snapshot))
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Revision > result[j].Revision })
-	return result
+	return result, nil
 }
 
 func (s *SettingsSyncStore) Restore(
