@@ -132,6 +132,23 @@ func (d *Dispatcher) Enqueue(
 	return nil
 }
 
+// Acknowledge records a client acknowledgement and its audit entry.
+func (d *Dispatcher) Acknowledge(installationID, eventID string) {
+	if err := d.queue.Ack(installationID, eventID, time.Now().UTC()); err == nil {
+		d.audit(domain.AuditRecord{
+			Action:         "push.delivery.ack",
+			Status:         "acked",
+			InstallationID: installationID,
+			EventID:        eventID,
+		})
+	}
+}
+
+// Resume applies the client's last acknowledged event when reconnecting.
+func (d *Dispatcher) Resume(installationID, lastEventID string) {
+	_ = d.queue.AckThrough(installationID, lastEventID, time.Now().UTC())
+}
+
 // Flush serializes delivery for one installation without blocking unrelated devices.
 func (d *Dispatcher) Flush(installationID string) {
 	unlock := d.lockInstallation(installationID)

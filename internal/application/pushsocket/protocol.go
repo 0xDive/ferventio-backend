@@ -1,4 +1,4 @@
-package application
+package pushsocket
 
 import "github.com/0xDive/ferventio-backend/internal/domain"
 

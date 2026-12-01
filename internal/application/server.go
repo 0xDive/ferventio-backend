@@ -15,6 +15,7 @@ import (
 
 	"github.com/0xDive/ferventio-backend/internal/application/delivery"
 	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
+	"github.com/0xDive/ferventio-backend/internal/application/pushsocket"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
@@ -29,7 +30,7 @@ type Server struct {
 	audit                       domain.AuditRepository
 	settingsSync                domain.SettingsSyncRepository
 	readiness                   domain.ReadinessChecker
-	hub                         *PushHub
+	socket                      *pushsocket.Handler
 	eventInbox                  *eventinbox.Inbox
 	eventSubReconcile           chan struct{}
 	eventSub                    *eventSubManager
@@ -41,7 +42,6 @@ type Server struct {
 	rateLimitAuthPolicy         rateLimitPolicy
 	rateLimitInstallationPolicy rateLimitPolicy
 	rateLimitAdminPolicy        rateLimitPolicy
-	preAuthSockets              chan struct{}
 	log                         *slog.Logger
 }
 
@@ -82,11 +82,9 @@ func New(deps Dependencies) *Server {
 		audit:             deps.Audit,
 		settingsSync:      deps.Settings,
 		readiness:         readiness,
-		hub:               NewPushHub(),
 		eventSubReconcile: make(chan struct{}, 1),
 		eventSub:          newEventSubManager(deps.Config),
 		metadata:          newTwitchMetadataClient(deps.Config),
-		preAuthSockets:    make(chan struct{}, maxPreAuthSockets),
 		oauth:             newTwitchOAuthClient(deps.Config, deps.Auth),
 		rateLimiter:       newRateLimiter(deps.Config.RateLimitMaxKeys, deps.Config.RateLimitIdleTTL),
 		rateLimitGeneralPolicy: rateLimitPolicy{
@@ -111,7 +109,9 @@ func New(deps Dependencies) *Server {
 		},
 		log: logger,
 	}
-	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, server.hub.SendNotification, server.auditRecord)
+	hub := pushsocket.NewHub()
+	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, hub.SendNotification, server.auditRecord)
+	server.socket = pushsocket.New(hub, server.authenticatePushDevice, server.dispatcher, server.auditRecord, logger, writeError)
 	server.eventInbox = eventinbox.New(deps.Deliveries, server.processEventSubNotification, server.auditRecord, logger)
 	return server
 }
@@ -145,7 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/push/registrations/{installationID}", s.upsertRegistration)
 	mux.HandleFunc("DELETE /v1/push/registrations/{installationID}", s.deleteRegistration)
 	mux.HandleFunc("POST /v1/push/registrations/{installationID}/self-test", s.selfTest)
-	mux.HandleFunc("GET /v1/push/socket", s.pushSocket)
+	mux.Handle("GET /v1/push/socket", s.socket)
 	mux.HandleFunc("POST /v1/eventsub/webhook", s.eventSubWebhook)
 	mux.HandleFunc("POST /v1/admin/eventsub/reconcile", s.adminReconcileEventSub)
 	mux.HandleFunc("GET /v1/admin/eventsub/subscriptions", s.adminListEventSubSubscriptions)
@@ -334,7 +334,7 @@ func (s *Server) deleteRegistration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "registration was not deleted")
 	default:
 		installationID := r.PathValue("installationID")
-		s.hub.Close(installationID)
+		s.socket.Close(installationID)
 		s.auditRecord(domain.AuditRecord{
 			Action:         "push.registration.delete",
 			Status:         "ok",

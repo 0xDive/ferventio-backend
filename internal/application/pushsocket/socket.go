@@ -1,8 +1,8 @@
-package application
+// Package pushsocket owns the embedded WebSocket protocol and active connections.
+package pushsocket
 
 import (
 	"bufio"
-	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 const (
@@ -185,16 +187,16 @@ func (c *pushSocketConnection) close() {
 	})
 }
 
-type PushHub struct {
+type Hub struct {
 	mu          sync.RWMutex
 	connections map[string]*pushSocketConnection
 }
 
-func NewPushHub() *PushHub {
-	return &PushHub{connections: map[string]*pushSocketConnection{}}
+func NewHub() *Hub {
+	return &Hub{connections: map[string]*pushSocketConnection{}}
 }
 
-func (h *PushHub) Attach(connection *pushSocketConnection) {
+func (h *Hub) attach(connection *pushSocketConnection) {
 	h.mu.Lock()
 	previous := h.connections[connection.installationID]
 	h.connections[connection.installationID] = connection
@@ -204,7 +206,7 @@ func (h *PushHub) Attach(connection *pushSocketConnection) {
 	}
 }
 
-func (h *PushHub) Detach(connection *pushSocketConnection) {
+func (h *Hub) detach(connection *pushSocketConnection) {
 	h.mu.Lock()
 	if h.connections[connection.installationID] == connection {
 		delete(h.connections, connection.installationID)
@@ -212,7 +214,7 @@ func (h *PushHub) Detach(connection *pushSocketConnection) {
 	h.mu.Unlock()
 }
 
-func (h *PushHub) SendNotification(installationID string, notification domain.Notification) error {
+func (h *Hub) SendNotification(installationID string, notification domain.Notification) error {
 	h.mu.RLock()
 	connection := h.connections[installationID]
 	h.mu.RUnlock()
@@ -230,7 +232,7 @@ func (h *PushHub) SendNotification(installationID string, notification domain.No
 	return nil
 }
 
-func (h *PushHub) Close(installationID string) {
+func (h *Hub) Close(installationID string) {
 	h.mu.RLock()
 	connection := h.connections[installationID]
 	h.mu.RUnlock()
@@ -239,49 +241,90 @@ func (h *PushHub) Close(installationID string) {
 	}
 }
 
-func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
+// Delivery is the socket-facing delivery lifecycle, not the storage adapter.
+type Delivery interface {
+	Flush(installationID string)
+	Acknowledge(installationID, eventID string)
+	Resume(installationID, lastEventID string)
+}
+
+type Handler struct {
+	hub          *Hub
+	authenticate func(string, string) (domain.Registration, error)
+	delivery     Delivery
+	audit        func(domain.AuditRecord)
+	log          *slog.Logger
+	writeError   func(http.ResponseWriter, int, string)
+	preAuth      chan struct{}
+}
+
+func New(
+	hub *Hub,
+	authenticate func(string, string) (domain.Registration, error),
+	delivery Delivery,
+	audit func(domain.AuditRecord),
+	log *slog.Logger,
+	writeError func(http.ResponseWriter, int, string),
+) *Handler {
+	return &Handler{
+		hub:          hub,
+		authenticate: authenticate,
+		delivery:     delivery,
+		audit:        audit,
+		log:          log,
+		writeError:   writeError,
+		preAuth:      make(chan struct{}, maxPreAuthSockets),
+	}
+}
+
+// Close disconnects the active socket for an installation, for example on revocation.
+func (h *Handler) Close(installationID string) {
+	h.hub.Close(installationID)
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	preAuthHeld := false
-	if s.preAuthSockets != nil {
+	if h.preAuth != nil {
 		select {
-		case s.preAuthSockets <- struct{}{}:
+		case h.preAuth <- struct{}{}:
 			preAuthHeld = true
 		default:
-			writeError(w, http.StatusServiceUnavailable, "too many unauthenticated WebSocket connections")
+			h.writeError(w, http.StatusServiceUnavailable, "too many unauthenticated WebSocket connections")
 			return
 		}
 	}
 	releasePreAuth := func() {
 		if preAuthHeld {
-			<-s.preAuthSockets
+			<-h.preAuth
 			preAuthHeld = false
 		}
 	}
 	defer releasePreAuth()
 
-	connection, err := upgradePushSocket(w, r)
+	connection, err := h.upgradePushSocket(w, r)
 	if err != nil {
-		s.log.Warn("push WebSocket upgrade failed", "error", err)
+		h.log.Warn("push WebSocket upgrade failed", "error", err)
 		return
 	}
 	defer connection.close()
 
-	registration, err := s.authenticatePushSocket(connection)
+	registration, err := h.authenticateConnection(connection)
 	if err != nil {
 		_ = connection.sendJSON(socketServerMessage{Type: "error", Message: err.Error()})
-		s.auditRecord(domain.AuditRecord{Action: "push.socket.authenticate", Status: "rejected", Detail: err.Error()})
+		h.audit(domain.AuditRecord{Action: "push.socket.authenticate", Status: "rejected", Detail: err.Error()})
 		return
 	}
 	releasePreAuth()
-	s.hub.Attach(connection)
-	s.auditRecord(domain.AuditRecord{
+	h.hub.attach(connection)
+	h.audit(domain.AuditRecord{
 		Action:         "push.socket.connect",
 		Status:         "connected",
 		InstallationID: registration.InstallationID,
 		UserID:         registration.UserID,
 	})
 	defer func() {
-		s.hub.Detach(connection)
-		s.auditRecord(domain.AuditRecord{
+		h.hub.detach(connection)
+		h.audit(domain.AuditRecord{
 			Action:         "push.socket.disconnect",
 			Status:         "disconnected",
 			InstallationID: registration.InstallationID,
@@ -298,7 +341,7 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.dispatcher.Flush(connection.installationID)
+	h.delivery.Flush(connection.installationID)
 	heartbeat := time.NewTicker(defaultHeartbeatPeriod)
 	defer heartbeat.Stop()
 	done := make(chan struct{})
@@ -317,14 +360,7 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 			switch message.Type {
 			case "ack":
 				if message.EventID != "" {
-					if err := s.deliveries.Ack(connection.installationID, message.EventID, time.Now().UTC()); err == nil {
-						s.auditRecord(domain.AuditRecord{
-							Action:         "push.delivery.ack",
-							Status:         "acked",
-							InstallationID: connection.installationID,
-							EventID:        message.EventID,
-						})
-					}
+					h.delivery.Acknowledge(connection.installationID, message.EventID)
 				}
 			case "pong":
 				// The read deadline is refreshed by every incoming frame.
@@ -349,12 +385,12 @@ func (s *Server) pushSocket(w http.ResponseWriter, r *http.Request) {
 			}); err != nil {
 				return
 			}
-			s.dispatcher.Flush(connection.installationID)
+			h.delivery.Flush(connection.installationID)
 		}
 	}
 }
 
-func (s *Server) authenticatePushSocket(connection *pushSocketConnection) (domain.Registration, error) {
+func (h *Handler) authenticateConnection(connection *pushSocketConnection) (domain.Registration, error) {
 	payload, err := connection.readTextWithDeadline(time.Now().Add(pushSocketAuthenticationTimeout))
 	if err != nil {
 		return domain.Registration{}, fmt.Errorf("read authentication: %w", err)
@@ -366,35 +402,13 @@ func (s *Server) authenticatePushSocket(connection *pushSocketConnection) (domai
 	if err := validatePushSocketAuthentication(message); err != nil {
 		return domain.Registration{}, err
 	}
-	if err := validateMobileDevice(message.InstallationID, message.DeviceSecret); err != nil {
-		return domain.Registration{}, errors.New("push authentication failed")
-	}
-	decision := s.takeInstallationRateLimit(message.InstallationID, message.DeviceSecret)
-	if !decision.Allowed {
-		s.auditRateLimitBlock(
-			decision,
-			"installation",
-			"WEBSOCKET",
-			"/v1/push/socket",
-			message.InstallationID,
-			"",
-		)
-		retrySeconds := int(decision.RetryAfter.Round(time.Second).Seconds())
-		if retrySeconds < 1 {
-			retrySeconds = 1
-		}
-		return domain.Registration{}, fmt.Errorf("push authentication rate limited; retry after %ds", retrySeconds)
-	}
-	registration, err := s.store.Authenticate(message.InstallationID, message.DeviceSecret)
+	registration, err := h.authenticate(message.InstallationID, message.DeviceSecret)
 	if err != nil {
-		return domain.Registration{}, errors.New("push authentication failed")
-	}
-	if registration.Provider != "embedded_socket" {
-		return domain.Registration{}, errors.New("push authentication failed")
+		return domain.Registration{}, err
 	}
 	connection.installationID = registration.InstallationID
 	if message.LastEventID != "" {
-		_ = s.deliveries.AckThrough(registration.InstallationID, message.LastEventID, time.Now().UTC())
+		h.delivery.Resume(registration.InstallationID, message.LastEventID)
 	}
 	return registration, nil
 }
@@ -417,21 +431,21 @@ func validatePushSocketAuthentication(message socketClientMessage) error {
 	return nil
 }
 
-func upgradePushSocket(w http.ResponseWriter, r *http.Request) (*pushSocketConnection, error) {
+func (h *Handler) upgradePushSocket(w http.ResponseWriter, r *http.Request) (*pushSocketConnection, error) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
 		!headerContainsToken(r.Header.Get("Connection"), "upgrade") ||
 		r.Header.Get("Sec-WebSocket-Version") != "13" {
-		writeError(w, http.StatusUpgradeRequired, "WebSocket upgrade required")
+		h.writeError(w, http.StatusUpgradeRequired, "WebSocket upgrade required")
 		return nil, errors.New("invalid WebSocket upgrade headers")
 	}
 	key := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
 	if key == "" {
-		writeError(w, http.StatusBadRequest, "missing Sec-WebSocket-Key")
+		h.writeError(w, http.StatusBadRequest, "missing Sec-WebSocket-Key")
 		return nil, errors.New("missing WebSocket key")
 	}
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
-		writeError(w, http.StatusInternalServerError, "WebSocket is not supported")
+		h.writeError(w, http.StatusInternalServerError, "WebSocket is not supported")
 		return nil, errors.New("HTTP writer does not support hijacking")
 	}
 	conn, rw, err := hijacker.Hijack()
@@ -476,9 +490,5 @@ func headerContainsToken(value, token string) bool {
 }
 
 func randomSocketID() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", err
-	}
-	return "psc_" + base64.RawURLEncoding.EncodeToString(value[:]), nil
+	return security.RandomToken("psc_", 16)
 }

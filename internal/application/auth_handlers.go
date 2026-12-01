@@ -362,8 +362,8 @@ func (s *Server) revokeMobileDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to revoke device")
 		return
 	}
-	if s.hub != nil {
-		s.hub.Close(installationID)
+	if s.socket != nil {
+		s.socket.Close(installationID)
 	}
 	s.auditRecord(domain.AuditRecord{
 		Action:         "auth.device.revoke",
@@ -495,9 +495,9 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "failed to revoke account sessions")
 		return
 	}
-	if s.hub != nil {
+	if s.socket != nil {
 		for _, targetInstallationID := range installationIDs {
-			s.hub.Close(targetInstallationID)
+			s.socket.Close(targetInstallationID)
 		}
 	}
 	s.auditRecord(domain.AuditRecord{
