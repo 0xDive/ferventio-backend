@@ -244,21 +244,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceInstallationRateLimit(w, r, registration.InstallationID, registration.DeviceSecret) {
 		return
 	}
-	registration.ChannelIDs = normalizeLimitedStrings(registration.ChannelIDs, 100, 64)
-	registration.ModeratorChannelIDs = normalizeLimitedStrings(registration.ModeratorChannelIDs, 100, 64)
-	registration.ModeratorChannelIDs = intersectStrings(registration.ModeratorChannelIDs, registration.ChannelIDs)
-	registration.NotificationRules = normalizeLimitedStrings(registration.NotificationRules, 32, 64)
-	registration.NotificationChannelRules = normalizeNotificationChannelRules(
-		registration.NotificationChannelRules,
-		registration.ChannelIDs,
-	)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		normalizeNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-			registration.ChannelIDs,
-		)
-	registration.HighlightPhrases = normalizeLimitedStrings(registration.HighlightPhrases, 100, 200)
-	registration.SelectedUserLogins = normalizeLimitedStrings(registration.SelectedUserLogins, 100, 50)
+	registration.NormalizeNotificationPreferences()
 	if s.authStore != nil && s.oauth != nil {
 		credential, err := s.authStore.CredentialForInstallation(
 			registration.InstallationID,
@@ -287,7 +273,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 			registration.ModeratorChannelIDs = nil
 			if existing, existingErr := s.store.Get(registration.InstallationID); existingErr == nil &&
 				existing.UserID == credential.UserID {
-				registration.ModeratorChannelIDs = intersectStrings(
+				registration.ModeratorChannelIDs = domain.IntersectChannelIDs(
 					requestedModeratorIDs,
 					existing.ModeratorChannelIDs,
 				)
@@ -306,7 +292,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 				Detail:         verifyErr.Error(),
 			})
 		} else {
-			registration.ModeratorChannelIDs = intersectStrings(
+			registration.ModeratorChannelIDs = domain.IntersectChannelIDs(
 				requestedModeratorIDs,
 				verifiedModeratorIDs,
 			)
@@ -498,109 +484,6 @@ func validateRegistration(registration domain.Registration) error {
 		return errors.New("platform must be android or ios")
 	}
 	return nil
-}
-
-func intersectStrings(values, allowed []string) []string {
-	allowedSet := make(map[string]struct{}, len(allowed))
-	for _, value := range allowed {
-		allowedSet[strings.ToLower(value)] = struct{}{}
-	}
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, ok := allowedSet[strings.ToLower(value)]; ok {
-			result = append(result, value)
-		}
-	}
-	return result
-}
-
-func normalizeNotificationChannelRules(
-	value map[string][]string,
-	channelIDs []string,
-) map[string][]string {
-	if len(value) == 0 || len(channelIDs) == 0 {
-		return nil
-	}
-	allowed := make(map[string]string, len(channelIDs))
-	for _, channelID := range channelIDs {
-		channelID = strings.TrimSpace(channelID)
-		if channelID != "" {
-			allowed[strings.ToLower(channelID)] = channelID
-		}
-	}
-	if len(allowed) == 0 {
-		return nil
-	}
-	result := make(map[string][]string, min(len(value), 100))
-	for rawChannelID, rawRules := range value {
-		channelID, ok := allowed[strings.ToLower(strings.TrimSpace(rawChannelID))]
-		if !ok {
-			continue
-		}
-		result[channelID] = normalizeLimitedStrings(rawRules, 32, 64)
-		if len(result) >= 100 {
-			break
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
-}
-
-func normalizeNotificationChannelMutedUntilEpochMillis(
-	value map[string]int64,
-	channelIDs []string,
-) map[string]int64 {
-	if len(value) == 0 || len(channelIDs) == 0 {
-		return nil
-	}
-	allowed := make(map[string]string, len(channelIDs))
-	for _, channelID := range channelIDs {
-		channelID = strings.TrimSpace(channelID)
-		if channelID != "" {
-			allowed[strings.ToLower(channelID)] = channelID
-		}
-	}
-	if len(allowed) == 0 {
-		return nil
-	}
-	result := make(map[string]int64, min(len(value), 100))
-	for rawChannelID, mutedUntilEpochMillis := range value {
-		channelID, ok := allowed[strings.ToLower(strings.TrimSpace(rawChannelID))]
-		if !ok || mutedUntilEpochMillis <= 0 {
-			continue
-		}
-		result[channelID] = mutedUntilEpochMillis
-		if len(result) >= 100 {
-			break
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
-}
-
-func normalizeLimitedStrings(values []string, maxItems, maxLength int) []string {
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, min(len(values), maxItems))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || len(value) > maxLength {
-			continue
-		}
-		key := strings.ToLower(value)
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		result = append(result, value)
-		if len(result) >= maxItems {
-			break
-		}
-	}
-	return result
 }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {

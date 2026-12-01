@@ -415,7 +415,7 @@ func (c *twitchOAuthClient) moderatedChannelIDs(ctx context.Context, credentialI
 		}
 		cursor = strings.TrimSpace(page.Pagination.Cursor)
 		if cursor == "" {
-			result = normalizeLimitedStrings(result, 1_000, 64)
+			result = domain.NormalizeChannelIDs(result, 1_000)
 			c.moderatedMu.Lock()
 			if c.moderatedCache == nil {
 				c.moderatedCache = map[string]moderatedChannelCacheEntry{}
