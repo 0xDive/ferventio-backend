@@ -7,10 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t *testing.T) {
@@ -24,14 +28,14 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 	defer twitch.Close()
 
 	cfg := reauthorizationTestConfig(twitch.URL)
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	installationID := "installation-reauth"
 	deviceSecret := strings.Repeat("r", 48)
 	now := time.Now().UTC()
-	oldCredential := authCredential{
+	oldCredential := domain.AuthCredential{
 		ID:              "credential-old",
 		ClientID:        cfg.TwitchClientID,
 		UserID:          "user-old",
@@ -56,7 +60,7 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 		t.Fatal(err)
 	}
 
-	newCredential := authCredential{
+	newCredential := domain.AuthCredential{
 		ID:              "credential-new",
 		ClientID:        cfg.TwitchClientID,
 		UserID:          "user-new",
@@ -70,19 +74,23 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 	}
 	code := "handoff-reauth-failure"
 	state := "state-reauth-failure"
-	if err := store.PutCredentialAndHandoff(newCredential, code, authHandoffRecord{
+	if err := store.PutCredentialAndHandoff(newCredential, code, domain.AuthHandoffRecord{
 		CredentialID:   newCredential.ID,
 		InstallationID: installationID,
-		DeviceHash:     hashSecret(deviceSecret),
+		DeviceHash:     security.HashSecret(deviceSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret(state),
+		StateHash:      security.HashSecret(state),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	server := NewServer(cfg, nil, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   store,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	response := completeReauthorization(t, server, installationID, deviceSecret, code, state)
 	if response.Code != http.StatusBadGateway {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
@@ -90,7 +98,7 @@ func TestCompleteMobileReauthorizationPreservesCurrentSessionWhenNewLeaseFails(t
 	if _, err := store.ResolveSession(oldSessionToken, installationID, deviceSecret, 0); err != nil {
 		t.Fatalf("old session must remain valid after failed reauthorization: %v", err)
 	}
-	if _, err := store.GetCredential(newCredential.ID); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := store.GetCredential(newCredential.ID); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("failed reauthorization credential must be removed, got %v", err)
 	}
 }
@@ -125,14 +133,14 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	defer twitch.Close()
 
 	cfg := reauthorizationTestConfig(twitch.URL)
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	installationID := "installation-reauth"
 	deviceSecret := strings.Repeat("s", 48)
 	now := time.Now().UTC()
-	oldCredential := authCredential{
+	oldCredential := domain.AuthCredential{
 		ID:              "credential-old",
 		ClientID:        cfg.TwitchClientID,
 		UserID:          "user-old",
@@ -157,7 +165,7 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 		t.Fatal(err)
 	}
 
-	newCredential := authCredential{
+	newCredential := domain.AuthCredential{
 		ID:              "credential-new",
 		ClientID:        cfg.TwitchClientID,
 		UserID:          "user-new",
@@ -171,19 +179,23 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	}
 	code := "handoff-reauth-success"
 	state := "state-reauth-success"
-	if err := store.PutCredentialAndHandoff(newCredential, code, authHandoffRecord{
+	if err := store.PutCredentialAndHandoff(newCredential, code, domain.AuthHandoffRecord{
 		CredentialID:   newCredential.ID,
 		InstallationID: installationID,
-		DeviceHash:     hashSecret(deviceSecret),
+		DeviceHash:     security.HashSecret(deviceSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret(state),
+		StateHash:      security.HashSecret(state),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	server := NewServer(cfg, nil, store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   store,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	response := completeReauthorization(t, server, installationID, deviceSecret, code, state)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
@@ -195,7 +207,7 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	if completed.SessionToken == "" || completed.Lease.AccessToken != "new-access" {
 		t.Fatalf("unexpected completion: %+v", completed)
 	}
-	if _, err := store.ResolveSession(oldSessionToken, installationID, deviceSecret, 0); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := store.ResolveSession(oldSessionToken, installationID, deviceSecret, 0); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("old session must be revoked only after success, got %v", err)
 	}
 	newSession, err := store.ResolveSession(completed.SessionToken, installationID, deviceSecret, 0)
@@ -205,7 +217,7 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	if newSession.CredentialID != newCredential.ID {
 		t.Fatalf("credential=%q", newSession.CredentialID)
 	}
-	if _, err := store.GetCredential(oldCredential.ID); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := store.GetCredential(oldCredential.ID); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("old orphaned credential must be removed, got %v", err)
 	}
 	storedNew, err := store.GetCredential(newCredential.ID)
@@ -217,8 +229,8 @@ func TestCompleteMobileReauthorizationAtomicallyReplacesCurrentSession(t *testin
 	}
 }
 
-func reauthorizationTestConfig(twitchURL string) Config {
-	return Config{
+func reauthorizationTestConfig(twitchURL string) config.Config {
+	return config.Config{
 		TwitchClientID:        "server-client",
 		TwitchClientSecret:    "server-secret",
 		TwitchRedirectURL:     "https://auth.example.test/v1/auth/twitch/callback",

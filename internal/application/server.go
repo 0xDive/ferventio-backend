@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,39 +10,39 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/application/delivery"
+	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
+	"github.com/0xDive/ferventio-backend/internal/application/eventprocessor"
+	"github.com/0xDive/ferventio-backend/internal/application/pushsocket"
+	"github.com/0xDive/ferventio-backend/internal/application/settingssync"
+	"github.com/0xDive/ferventio-backend/internal/application/twitchoauth"
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
-type PushSender interface {
-	Send(context.Context, Registration, Notification) error
-}
-
 type Server struct {
-	cfg                         Config
-	store                       RegistrationRepository
-	authStore                   AuthRepository
-	sender                      PushSender
-	deliveries                  DeliveryRepository
-	audit                       AuditRepository
-	settingsSync                SettingsSyncRepository
-	readiness                   ReadinessChecker
-	hub                         *PushHub
-	eventQueue                  chan queuedEventSub
-	eventInFlight               map[string]struct{}
+	cfg                         config.Config
+	store                       domain.RegistrationRepository
+	authStore                   domain.AuthRepository
+	dispatcher                  *delivery.Dispatcher
+	deliveries                  domain.DeliveryRepository
+	audit                       domain.AuditRepository
+	settingsSync                *settingssync.Service
+	readiness                   domain.ReadinessChecker
+	socket                      *pushsocket.Handler
+	eventInbox                  *eventinbox.Inbox
 	eventSubReconcile           chan struct{}
-	eventMu                     sync.Mutex
 	eventSub                    *eventSubManager
-	flushLocks                  sync.Map
-	channelStateLocks           sync.Map
 	metadata                    *twitchMetadataClient
-	oauth                       *twitchOAuthClient
+	oauth                       *twitchoauth.Client
 	rateLimiter                 *rateLimiter
 	rateLimitGeneralPolicy      rateLimitPolicy
 	rateLimitAuthPolicy         rateLimitPolicy
 	rateLimitInstallationPolicy rateLimitPolicy
 	rateLimitAdminPolicy        rateLimitPolicy
-	preAuthSockets              chan struct{}
 	log                         *slog.Logger
 }
 
@@ -51,34 +50,24 @@ type Server struct {
 // The process composition root owns concrete construction; application never opens
 // databases or reads deployment files directly.
 type Dependencies struct {
-	Config        Config
-	Registrations RegistrationRepository
-	Auth          AuthRepository
-	Sender        PushSender
-	Deliveries    DeliveryRepository
-	Audit         AuditRepository
-	Settings      SettingsSyncRepository
-	Readiness     ReadinessChecker
+	Config        config.Config
+	Registrations domain.RegistrationRepository
+	Auth          domain.AuthRepository
+	Sender        delivery.Sender
+	Deliveries    domain.DeliveryRepository
+	Audit         domain.AuditRepository
+	Settings      domain.SettingsSyncRepository
+	Readiness     domain.ReadinessChecker
 	Logger        *slog.Logger
 }
 
 // New creates the application using explicit ports and adapters.
+// Deliveries, Audit and Settings must be supplied by the caller; no storage
+// implementation is selected by the application.
 func New(deps Dependencies) *Server {
-	deliveries := deps.Deliveries
-	if deliveries == nil {
-		deliveries = newMemoryDeliveryStore()
-	}
-	audit := deps.Audit
-	if audit == nil {
-		audit = newMemoryAuditStore()
-	}
-	settingsSync := deps.Settings
-	if settingsSync == nil {
-		settingsSync = newMemorySettingsSyncStore()
-	}
 	readiness := deps.Readiness
 	if readiness == nil {
-		if checker, ok := deps.Registrations.(ReadinessChecker); ok {
+		if checker, ok := deps.Registrations.(domain.ReadinessChecker); ok {
 			readiness = checker
 		}
 	}
@@ -86,24 +75,18 @@ func New(deps Dependencies) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{
+	server := &Server{
 		cfg:               deps.Config,
 		store:             deps.Registrations,
 		authStore:         deps.Auth,
-		sender:            deps.Sender,
-		deliveries:        deliveries,
-		audit:             audit,
-		settingsSync:      settingsSync,
+		deliveries:        deps.Deliveries,
+		audit:             deps.Audit,
 		readiness:         readiness,
-		hub:               NewPushHub(),
-		eventQueue:        make(chan queuedEventSub, 1_024),
-		eventInFlight:     map[string]struct{}{},
 		eventSubReconcile: make(chan struct{}, 1),
 		eventSub:          newEventSubManager(deps.Config),
 		metadata:          newTwitchMetadataClient(deps.Config),
-		preAuthSockets:    make(chan struct{}, maxPreAuthSockets),
-		oauth:             newTwitchOAuthClient(deps.Config, deps.Auth),
-		rateLimiter:       newRateLimiter(rateLimitMaxKeys(deps.Config), rateLimitIdleTTL(deps.Config)),
+		oauth:             twitchoauth.New(deps.Config, deps.Auth),
+		rateLimiter:       newRateLimiter(deps.Config.RateLimitMaxKeys, deps.Config.RateLimitIdleTTL),
 		rateLimitGeneralPolicy: rateLimitPolicy{
 			name:      "general_ip",
 			perMinute: rateLimitGeneralPerMinute(deps.Config),
@@ -126,57 +109,21 @@ func New(deps Dependencies) *Server {
 		},
 		log: logger,
 	}
-}
-
-// NewServer is retained for focused unit tests. Production code should use New with
-// explicit Dependencies.
-func NewServer(
-	cfg Config,
-	store RegistrationRepository,
-	authStore AuthRepository,
-	sender PushSender,
-	logger *slog.Logger,
-	deliveryStores ...DeliveryRepository,
-) *Server {
-	var deliveries DeliveryRepository
-	if len(deliveryStores) > 0 {
-		deliveries = deliveryStores[0]
+	if deps.Settings != nil {
+		server.settingsSync = settingssync.New(deps.Settings, server.auditRecord)
 	}
-	return New(Dependencies{
-		Config: cfg, Registrations: store, Auth: authStore, Sender: sender,
-		Deliveries: deliveries, Logger: logger,
-	})
-}
-
-// NewServerWithStores is retained for compatibility with the existing unit-test
-// fixtures. New production wiring should use New.
-func NewServerWithStores(
-	cfg Config,
-	store RegistrationRepository,
-	authStore AuthRepository,
-	sender PushSender,
-	logger *slog.Logger,
-	deliveries DeliveryRepository,
-	audit AuditRepository,
-	syncStores ...SettingsSyncRepository,
-) *Server {
-	var settings SettingsSyncRepository
-	if len(syncStores) > 0 {
-		settings = syncStores[0]
-	}
-	return New(Dependencies{
-		Config: cfg, Registrations: store, Auth: authStore, Sender: sender,
-		Deliveries: deliveries, Audit: audit, Settings: settings, Logger: logger,
-	})
+	hub := pushsocket.NewHub()
+	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, hub.SendNotification, server.auditRecord, logger)
+	server.socket = pushsocket.New(hub, server.authenticatePushDevice, server.dispatcher, server.auditRecord, logger, writeError)
+	processor := eventprocessor.New(deps.Registrations, deps.Deliveries, server.dispatcher.Enqueue, server.auditRecord, logger)
+	server.eventInbox = eventinbox.New(deps.Deliveries, processor.Process, server.auditRecord, logger)
+	return server
 }
 
 func (s *Server) RunBackgroundWorkers(ctx context.Context) {
-	go s.runDeliveryWorker(ctx)
+	go s.dispatcher.Run(ctx)
 	go s.runEventSubReconciler(ctx)
-	go s.runEventSubInboxDrainer(ctx)
-	for index := 0; index < 4; index++ {
-		go s.runEventSubWorker(ctx)
-	}
+	go s.eventInbox.Run(ctx)
 	<-ctx.Done()
 }
 
@@ -202,7 +149,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/push/registrations/{installationID}", s.upsertRegistration)
 	mux.HandleFunc("DELETE /v1/push/registrations/{installationID}", s.deleteRegistration)
 	mux.HandleFunc("POST /v1/push/registrations/{installationID}/self-test", s.selfTest)
-	mux.HandleFunc("GET /v1/push/socket", s.pushSocket)
+	mux.Handle("GET /v1/push/socket", s.socket)
 	mux.HandleFunc("POST /v1/eventsub/webhook", s.eventSubWebhook)
 	mux.HandleFunc("POST /v1/admin/eventsub/reconcile", s.adminReconcileEventSub)
 	mux.HandleFunc("GET /v1/admin/eventsub/subscriptions", s.adminListEventSubSubscriptions)
@@ -239,7 +186,7 @@ func (s *Server) vapidPublicKey(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "VAPID is not configured")
 		return
 	}
-	writeJSON(w, http.StatusOK, VAPIDResponse{PublicKey: s.cfg.VAPIDPublicKey})
+	writeJSON(w, http.StatusOK, domain.VAPIDResponse{PublicKey: s.cfg.VAPIDPublicKey})
 }
 
 func (s *Server) globalTwitchBadges(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +223,7 @@ func (s *Server) writeMetadataError(w http.ResponseWriter, err error) {
 
 func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 	installationID := r.PathValue("installationID")
-	var registration Registration
+	var registration domain.Registration
 	if err := s.decodeJSON(w, r, &registration); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -293,21 +240,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceInstallationRateLimit(w, r, registration.InstallationID, registration.DeviceSecret) {
 		return
 	}
-	registration.ChannelIDs = normalizeLimitedStrings(registration.ChannelIDs, 100, 64)
-	registration.ModeratorChannelIDs = normalizeLimitedStrings(registration.ModeratorChannelIDs, 100, 64)
-	registration.ModeratorChannelIDs = intersectStrings(registration.ModeratorChannelIDs, registration.ChannelIDs)
-	registration.NotificationRules = normalizeLimitedStrings(registration.NotificationRules, 32, 64)
-	registration.NotificationChannelRules = normalizeNotificationChannelRules(
-		registration.NotificationChannelRules,
-		registration.ChannelIDs,
-	)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		normalizeNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-			registration.ChannelIDs,
-		)
-	registration.HighlightPhrases = normalizeLimitedStrings(registration.HighlightPhrases, 100, 200)
-	registration.SelectedUserLogins = normalizeLimitedStrings(registration.SelectedUserLogins, 100, 50)
+	registration.NormalizeNotificationPreferences()
 	if s.authStore != nil && s.oauth != nil {
 		credential, err := s.authStore.CredentialForInstallation(
 			registration.InstallationID,
@@ -317,7 +250,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 			// A production server with OAuth enabled must never accept an orphaned
 			// installation. Otherwise an attacker could fill the registration store
 			// or bind arbitrary channel rules without completing Twitch authorization.
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:         "push.registration.upsert",
 				Status:         "unauthorized",
 				InstallationID: registration.InstallationID,
@@ -329,14 +262,14 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 		registration.UserID = credential.UserID
 		registration.UserLogin = credential.Login
 		requestedModeratorIDs := append([]string(nil), registration.ModeratorChannelIDs...)
-		verifiedModeratorIDs, verifyErr := s.oauth.moderatedChannelIDs(r.Context(), credential.ID)
+		verifiedModeratorIDs, verifyErr := s.oauth.ModeratedChannelIDs(r.Context(), credential.ID)
 		if verifyErr != nil {
 			// Never grant moderator-only subscriptions from client assertions. During a
 			// temporary Twitch failure, retain only previously verified IDs for this device.
 			registration.ModeratorChannelIDs = nil
 			if existing, existingErr := s.store.Get(registration.InstallationID); existingErr == nil &&
 				existing.UserID == credential.UserID {
-				registration.ModeratorChannelIDs = intersectStrings(
+				registration.ModeratorChannelIDs = domain.IntersectChannelIDs(
 					requestedModeratorIDs,
 					existing.ModeratorChannelIDs,
 				)
@@ -347,7 +280,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 				"user_id", credential.UserID,
 				"error", verifyErr,
 			)
-			s.auditRecord(AuditRecord{
+			s.auditRecord(domain.AuditRecord{
 				Action:         "push.registration.moderation_verify",
 				Status:         "failed_safe",
 				InstallationID: registration.InstallationID,
@@ -355,7 +288,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 				Detail:         verifyErr.Error(),
 			})
 		} else {
-			registration.ModeratorChannelIDs = intersectStrings(
+			registration.ModeratorChannelIDs = domain.IntersectChannelIDs(
 				requestedModeratorIDs,
 				verifiedModeratorIDs,
 			)
@@ -376,14 +309,14 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 	}
 	registration.UpdatedAt = time.Now().UTC()
 	if err := s.store.Upsert(registration); err != nil {
-		if errors.Is(err, ErrSecretMismatch) {
+		if errors.Is(err, domain.ErrDeviceSecretMismatch) {
 			writeError(w, http.StatusForbidden, "device secret mismatch")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "registration was not saved")
 		return
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action:         "push.registration.upsert",
 		Status:         "ok",
 		InstallationID: registration.InstallationID,
@@ -397,16 +330,16 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteRegistration(w http.ResponseWriter, r *http.Request) {
 	err := s.store.Delete(r.PathValue("installationID"), r.Header.Get("X-Device-Secret"))
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, domain.ErrRegistrationNotFound):
 		writeError(w, http.StatusNotFound, "registration not found")
-	case errors.Is(err, ErrSecretMismatch):
+	case errors.Is(err, domain.ErrDeviceSecretMismatch):
 		writeError(w, http.StatusForbidden, "device secret mismatch")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "registration was not deleted")
 	default:
 		installationID := r.PathValue("installationID")
-		s.hub.Close(installationID)
-		s.auditRecord(AuditRecord{
+		s.socket.Close(installationID)
+		s.auditRecord(domain.AuditRecord{
 			Action:         "push.registration.delete",
 			Status:         "ok",
 			InstallationID: installationID,
@@ -421,12 +354,12 @@ func (s *Server) selfTest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	notification := Notification{
+	notification := domain.Notification{
 		Title:     "Ferventio",
 		Body:      "Тестовое push-уведомление работает",
 		MessageID: fmt.Sprintf("self-test-%d", time.Now().UnixNano()),
 	}
-	if err := s.deliverToRegistration(r.Context(), registration, notification); err != nil {
+	if err := s.dispatcher.Enqueue(registration, notification); err != nil {
 		s.log.Error("self test push failed", "error", err, "installation", registration.InstallationID)
 		writeError(w, http.StatusBadGateway, "push delivery failed")
 		return
@@ -435,12 +368,12 @@ func (s *Server) selfTest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.AdminToken == "" || !secureEqual(bearerToken(r), s.cfg.AdminToken) {
+	if s.cfg.AdminToken == "" || !security.EqualSecret(bearerToken(r), s.cfg.AdminToken) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	registration, err := s.store.Get(r.PathValue("installationID"))
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, domain.ErrRegistrationNotFound) {
 		writeError(w, http.StatusNotFound, "registration not found")
 		return
 	}
@@ -448,7 +381,7 @@ func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "registration lookup failed")
 		return
 	}
-	var notification Notification
+	var notification domain.Notification
 	if err := s.decodeJSON(w, r, &notification); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -460,7 +393,7 @@ func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
 	if notification.Title == "" {
 		notification.Title = "Ferventio"
 	}
-	if err := s.deliverToRegistration(r.Context(), registration, notification); err != nil {
+	if err := s.dispatcher.Enqueue(registration, notification); err != nil {
 		s.log.Error("admin push failed", "error", err, "installation", registration.InstallationID)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -468,21 +401,21 @@ func (s *Server) adminPush(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "sent"})
 }
 
-func (s *Server) authorizeDevice(w http.ResponseWriter, r *http.Request) (Registration, bool) {
+func (s *Server) authorizeDevice(w http.ResponseWriter, r *http.Request) (domain.Registration, bool) {
 	registration, err := s.store.Authenticate(
 		r.PathValue("installationID"),
 		r.Header.Get("X-Device-Secret"),
 	)
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, domain.ErrRegistrationNotFound):
 		writeError(w, http.StatusNotFound, "registration not found")
-		return Registration{}, false
-	case errors.Is(err, ErrSecretMismatch):
+		return domain.Registration{}, false
+	case errors.Is(err, domain.ErrDeviceSecretMismatch):
 		writeError(w, http.StatusForbidden, "device secret mismatch")
-		return Registration{}, false
+		return domain.Registration{}, false
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "registration lookup failed")
-		return Registration{}, false
+		return domain.Registration{}, false
 	default:
 		return registration, true
 	}
@@ -501,7 +434,7 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, target any) 
 	return nil
 }
 
-func normalizeRegistration(registration *Registration) {
+func normalizeRegistration(registration *domain.Registration) {
 	registration.Platform = strings.ToLower(strings.TrimSpace(registration.Platform))
 	registration.Provider = strings.ToLower(strings.TrimSpace(registration.Provider))
 	registration.APNsDeviceToken = strings.TrimSpace(registration.APNsDeviceToken)
@@ -513,7 +446,7 @@ func normalizeRegistration(registration *Registration) {
 	}
 }
 
-func validateRegistration(registration Registration) error {
+func validateRegistration(registration domain.Registration) error {
 	if err := validateMobileDevice(registration.InstallationID, registration.DeviceSecret); err != nil {
 		return err
 	}
@@ -528,7 +461,7 @@ func validateRegistration(registration Registration) error {
 			if registration.Endpoint == "" || registration.P256DH == "" || registration.Auth == "" {
 				return errors.New("endpoint, p256dh and auth are required for UnifiedPush")
 			}
-			if err := validatePublicHTTPSURL(registration.Endpoint); err != nil {
+			if err := security.ValidatePublicHTTPSURL(registration.Endpoint); err != nil {
 				return errors.New("UnifiedPush endpoint must be a public HTTPS URL")
 			}
 		case "embedded_socket":
@@ -547,109 +480,6 @@ func validateRegistration(registration Registration) error {
 		return errors.New("platform must be android or ios")
 	}
 	return nil
-}
-
-func intersectStrings(values, allowed []string) []string {
-	allowedSet := make(map[string]struct{}, len(allowed))
-	for _, value := range allowed {
-		allowedSet[strings.ToLower(value)] = struct{}{}
-	}
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, ok := allowedSet[strings.ToLower(value)]; ok {
-			result = append(result, value)
-		}
-	}
-	return result
-}
-
-func normalizeNotificationChannelRules(
-	value map[string][]string,
-	channelIDs []string,
-) map[string][]string {
-	if len(value) == 0 || len(channelIDs) == 0 {
-		return nil
-	}
-	allowed := make(map[string]string, len(channelIDs))
-	for _, channelID := range channelIDs {
-		channelID = strings.TrimSpace(channelID)
-		if channelID != "" {
-			allowed[strings.ToLower(channelID)] = channelID
-		}
-	}
-	if len(allowed) == 0 {
-		return nil
-	}
-	result := make(map[string][]string, minInt(len(value), 100))
-	for rawChannelID, rawRules := range value {
-		channelID, ok := allowed[strings.ToLower(strings.TrimSpace(rawChannelID))]
-		if !ok {
-			continue
-		}
-		result[channelID] = normalizeLimitedStrings(rawRules, 32, 64)
-		if len(result) >= 100 {
-			break
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
-}
-
-func normalizeNotificationChannelMutedUntilEpochMillis(
-	value map[string]int64,
-	channelIDs []string,
-) map[string]int64 {
-	if len(value) == 0 || len(channelIDs) == 0 {
-		return nil
-	}
-	allowed := make(map[string]string, len(channelIDs))
-	for _, channelID := range channelIDs {
-		channelID = strings.TrimSpace(channelID)
-		if channelID != "" {
-			allowed[strings.ToLower(channelID)] = channelID
-		}
-	}
-	if len(allowed) == 0 {
-		return nil
-	}
-	result := make(map[string]int64, minInt(len(value), 100))
-	for rawChannelID, mutedUntilEpochMillis := range value {
-		channelID, ok := allowed[strings.ToLower(strings.TrimSpace(rawChannelID))]
-		if !ok || mutedUntilEpochMillis <= 0 {
-			continue
-		}
-		result[channelID] = mutedUntilEpochMillis
-		if len(result) >= 100 {
-			break
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
-}
-
-func normalizeLimitedStrings(values []string, maxItems, maxLength int) []string {
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, minInt(len(values), maxItems))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || len(value) > maxLength {
-			continue
-		}
-		key := strings.ToLower(value)
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		result = append(result, value)
-		if len(result) >= maxItems {
-			break
-		}
-	}
-	return result
 }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {
@@ -680,13 +510,6 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))
 }
 
-func secureEqual(left, right string) bool {
-	if len(left) != len(right) || len(left) == 0 {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
-}
-
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -703,23 +526,7 @@ func writeRawJSON(w http.ResponseWriter, status int, body []byte) {
 	_, _ = w.Write(body)
 }
 
-func (s *Server) reserveEventSub(messageID string) bool {
-	s.eventMu.Lock()
-	defer s.eventMu.Unlock()
-	if _, exists := s.eventInFlight[messageID]; exists {
-		return false
-	}
-	s.eventInFlight[messageID] = struct{}{}
-	return true
-}
-
-func (s *Server) releaseEventSub(messageID string) {
-	s.eventMu.Lock()
-	delete(s.eventInFlight, messageID)
-	s.eventMu.Unlock()
-}
-
-func (s *Server) auditRecord(record AuditRecord) {
+func (s *Server) auditRecord(record domain.AuditRecord) {
 	if s.audit == nil {
 		return
 	}
@@ -733,7 +540,13 @@ func (s *Server) adminEventSubInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := queryLimit(r, 200, 1_000)
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.deliveries.ListEventSubInbox(limit)})
+	records, err := s.eventInbox.List(limit)
+	if err != nil {
+		s.log.Error("list EventSub inbox", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "EventSub inbox is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": records})
 }
 
 func (s *Server) adminRetryEventSubInbox(w http.ResponseWriter, r *http.Request) {
@@ -745,20 +558,13 @@ func (s *Server) adminRetryEventSubInbox(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "message id is required")
 		return
 	}
-	if err := s.deliveries.RetryEventSub(messageID, time.Now().UTC()); err != nil {
-		if errors.Is(err, ErrNotFound) {
+	if err := s.eventInbox.Retry(messageID); err != nil {
+		if errors.Is(err, domain.ErrRegistrationNotFound) {
 			writeError(w, http.StatusNotFound, "EventSub inbox item not found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "EventSub inbox item was not updated")
 		return
-	}
-	s.auditRecord(AuditRecord{Action: "eventsub.retry", Status: "queued", EventID: messageID})
-	for _, record := range s.deliveries.PendingEventSub(1_000, time.Now().UTC()) {
-		if record.MessageID == messageID {
-			_ = s.scheduleEventSub(record)
-			break
-		}
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
 }
@@ -768,7 +574,13 @@ func (s *Server) adminDeliveryHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := queryLimit(r, 200, 1_000)
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.deliveries.ListDeliveries(limit)})
+	records, err := s.deliveries.ListDeliveries(limit)
+	if err != nil {
+		s.log.Error("list delivery history", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "delivery history is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": records})
 }
 
 func (s *Server) adminAuditLog(w http.ResponseWriter, r *http.Request) {
@@ -776,11 +588,17 @@ func (s *Server) adminAuditLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := queryLimit(r, 200, 1_000)
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.audit.ListAudit(limit)})
+	records, err := s.audit.ListAudit(limit)
+	if err != nil {
+		s.log.Error("list audit records", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": records})
 }
 
 func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.AdminToken == "" || !secureEqual(bearerToken(r), s.cfg.AdminToken) {
+	if s.cfg.AdminToken == "" || !security.EqualSecret(bearerToken(r), s.cfg.AdminToken) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return false
 	}

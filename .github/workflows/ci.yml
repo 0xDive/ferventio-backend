@@ -61,10 +61,6 @@ jobs:
           fi
       - name: Vet
         run: go vet ./...
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
-      - name: Go vulnerability scan
-        run: govulncheck ./...
       - name: Unit tests
         run: go test -race -coverprofile=coverage.out ./...
       - name: PostgreSQL integration tests
@@ -81,3 +77,8 @@ jobs:
           cp config/examples/backend.env .env
           docker compose -f compose.yaml config --quiet
           docker compose -f compose.yaml -f compose.fcm.yaml config --quiet
+      # Keep the security gate mandatory, but collect behavioral verification first.
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - name: Go vulnerability scan
+        run: govulncheck ./...

@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestServerOAuthMobileFlow(t *testing.T) {
@@ -53,7 +55,7 @@ func TestServerOAuthMobileFlow(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	cfg := Config{
+	cfg := config.Config{
 		TwitchClientID:        "server-client",
 		TwitchClientSecret:    "server-secret",
 		TwitchRedirectURL:     "https://auth.example.test/v1/auth/twitch/callback",
@@ -68,12 +70,16 @@ func TestServerOAuthMobileFlow(t *testing.T) {
 		AuthLeaseTTL:          time.Minute,
 		RequestBodyMaxBytes:   64 << 10,
 	}
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	store, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := NewServer(cfg, nil, store, nil, logger)
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   store,
+		Logger: logger,
+	})
 
 	installationID := "installation-1"
 	deviceSecret := strings.Repeat("z", 48)

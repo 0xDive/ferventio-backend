@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
 
 type eventSubSubscriptionSpec struct {
@@ -51,14 +54,14 @@ type appTokenResponse struct {
 }
 
 type eventSubManager struct {
-	cfg        Config
+	cfg        config.Config
 	http       *http.Client
 	mu         sync.Mutex
 	appToken   string
 	tokenUntil time.Time
 }
 
-func newEventSubManager(cfg Config) *eventSubManager {
+func newEventSubManager(cfg config.Config) *eventSubManager {
 	return &eventSubManager{
 		cfg: cfg,
 		http: &http.Client{
@@ -72,7 +75,7 @@ func (m *eventSubManager) enabled() bool {
 		m.cfg.TwitchClientID != "" && m.cfg.TwitchClientSecret != ""
 }
 
-func (m *eventSubManager) reconcile(ctx context.Context, registrations []Registration) (created, deleted int, err error) {
+func (m *eventSubManager) reconcile(ctx context.Context, registrations []domain.Registration) (created, deleted int, err error) {
 	if !m.enabled() {
 		return 0, 0, errors.New("EventSub subscription manager is not configured")
 	}
@@ -119,7 +122,7 @@ func (m *eventSubManager) reconcile(ctx context.Context, registrations []Registr
 	return created, deleted, errors.Join(failures...)
 }
 
-func desiredEventSubSubscriptions(cfg Config, registrations []Registration) []eventSubSubscriptionSpec {
+func desiredEventSubSubscriptions(cfg config.Config, registrations []domain.Registration) []eventSubSubscriptionSpec {
 	unique := map[string]eventSubSubscriptionSpec{}
 	appendSpec := func(eventType, version string, condition map[string]string) {
 		for key, value := range condition {
@@ -140,45 +143,45 @@ func desiredEventSubSubscriptions(cfg Config, registrations []Registration) []ev
 			if broadcasterID = strings.TrimSpace(broadcasterID); broadcasterID == "" {
 				continue
 			}
-			isModerator := containsString(registration.ModeratorChannelIDs, broadcasterID)
-			isBroadcaster := registration.UserID != "" && registration.UserID == broadcasterID
 			// channel.chat.message intentionally stays on the per-user WebSocket transport.
 			// Creating it with an app access token would require bot identity scopes.
-			if registration.UserID != "" && isModerator && ruleConfiguredForChannel(registration, "automod_hold", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("automod.message.hold", broadcasterID) && registration.ConfiguredNotificationRule("automod_hold", broadcasterID) {
 				appendSpec("automod.message.hold", "2", map[string]string{
 					"broadcaster_user_id": broadcasterID,
 					"moderator_user_id":   registration.UserID,
 				})
 			}
-			if registration.UserID != "" && isModerator && ruleConfiguredForChannel(registration, "moderation_action", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("channel.moderate", broadcasterID) && registration.ConfiguredNotificationRule("moderation_action", broadcasterID) {
 				appendSpec("channel.moderate", "2", map[string]string{
 					"broadcaster_user_id": broadcasterID,
 					"moderator_user_id":   registration.UserID,
 				})
 			}
-			if isModerator && anyRuleForChannel(registration, broadcasterID, "ban", "timeout") {
+			if registration.AuthorizedEventSubChannel("channel.ban", broadcasterID) && registration.AnyConfiguredNotificationRule(broadcasterID, "ban", "timeout") {
 				appendSpec("channel.ban", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if ruleConfiguredForChannel(registration, "stream_online", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("stream.online", broadcasterID) && registration.ConfiguredNotificationRule("stream_online", broadcasterID) {
 				appendSpec("stream.online", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if anyRuleForChannel(registration, broadcasterID, "title_change", "game_change") {
+			if registration.AuthorizedEventSubChannel("channel.update", broadcasterID) && registration.AnyConfiguredNotificationRule(broadcasterID, "title_change", "game_change") {
 				appendSpec("channel.update", "2", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if ruleConfiguredForChannel(registration, "raid", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("channel.raid", broadcasterID) && registration.ConfiguredNotificationRule("raid", broadcasterID) {
 				appendSpec("channel.raid", "1", map[string]string{"to_broadcaster_user_id": broadcasterID})
 			}
-			if isBroadcaster && ruleConfiguredForChannel(registration, "reward", broadcasterID) {
+			if registration.AuthorizedEventSubChannel("channel.channel_points_custom_reward_redemption.add", broadcasterID) && registration.ConfiguredNotificationRule("reward", broadcasterID) {
 				appendSpec(
 					"channel.channel_points_custom_reward_redemption.add",
 					"1",
 					map[string]string{"broadcaster_user_id": broadcasterID},
 				)
 			}
-			if isBroadcaster && ruleConfiguredForChannel(registration, "subscription", broadcasterID) {
-				appendSpec("channel.subscribe", "1", map[string]string{"broadcaster_user_id": broadcasterID})
-				appendSpec("channel.subscription.message", "1", map[string]string{"broadcaster_user_id": broadcasterID})
-				appendSpec("channel.subscription.gift", "1", map[string]string{"broadcaster_user_id": broadcasterID})
+			if registration.ConfiguredNotificationRule("subscription", broadcasterID) {
+				for _, eventType := range []string{"channel.subscribe", "channel.subscription.message", "channel.subscription.gift"} {
+					if registration.AuthorizedEventSubChannel(eventType, broadcasterID) {
+						appendSpec(eventType, "1", map[string]string{"broadcaster_user_id": broadcasterID})
+					}
+				}
 			}
 		}
 	}
@@ -191,24 +194,6 @@ func desiredEventSubSubscriptions(cfg Config, registrations []Registration) []ev
 			eventSubSpecKey(result[j].Type, result[j].Version, result[j].Condition)
 	})
 	return result
-}
-
-func anyRule(registration Registration, rules ...string) bool {
-	for _, rule := range rules {
-		if ruleEnabled(registration, rule) {
-			return true
-		}
-	}
-	return false
-}
-
-func anyRuleForChannel(registration Registration, channelID string, rules ...string) bool {
-	for _, rule := range rules {
-		if ruleConfiguredForChannel(registration, rule, channelID) {
-			return true
-		}
-	}
-	return false
 }
 
 func eventSubSpecKey(eventType, version string, condition map[string]string) string {
@@ -416,13 +401,20 @@ func (s *Server) adminReconcileEventSub(w http.ResponseWriter, r *http.Request) 
 	if !s.authorizeAdmin(w, r) {
 		return
 	}
-	created, deleted, err := s.eventSub.reconcile(r.Context(), s.store.List())
+	registrations, err := s.store.List()
 	if err != nil {
-		s.auditRecord(AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+		s.log.Error("load registrations for EventSub reconcile", "error", err)
+		s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+		writeError(w, http.StatusServiceUnavailable, "registration store is unavailable")
+		return
+	}
+	created, deleted, err := s.eventSub.reconcile(r.Context(), registrations)
+	if err != nil {
+		s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.auditRecord(AuditRecord{
+	s.auditRecord(domain.AuditRecord{
 		Action: "eventsub.reconcile",
 		Status: "ok",
 		Detail: fmt.Sprintf("created=%d deleted=%d", created, deleted),
@@ -454,11 +446,11 @@ func (s *Server) adminDeleteEventSubSubscriptions(w http.ResponseWriter, r *http
 	}
 	deleted, err := s.eventSub.deleteAllForCallback(r.Context())
 	if err != nil {
-		s.auditRecord(AuditRecord{Action: "eventsub.delete_all", Status: "failed", Detail: err.Error()})
+		s.auditRecord(domain.AuditRecord{Action: "eventsub.delete_all", Status: "failed", Detail: err.Error()})
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.auditRecord(AuditRecord{Action: "eventsub.delete_all", Status: "ok", Detail: fmt.Sprintf("deleted=%d", deleted)})
+	s.auditRecord(domain.AuditRecord{Action: "eventsub.delete_all", Status: "ok", Detail: fmt.Sprintf("deleted=%d", deleted)})
 	writeJSON(w, http.StatusOK, map[string]int{"deleted": deleted})
 }
 
@@ -481,14 +473,20 @@ func (s *Server) runEventSubReconciler(ctx context.Context) {
 	reconcile := func() {
 		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		created, deleted, err := s.eventSub.reconcile(runCtx, s.store.List())
+		registrations, err := s.store.List()
+		if err != nil {
+			s.log.Warn("load registrations for EventSub reconcile", "error", err)
+			s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+			return
+		}
+		created, deleted, err := s.eventSub.reconcile(runCtx, registrations)
 		if err != nil {
 			s.log.Warn("EventSub reconcile failed", "error", err)
-			s.auditRecord(AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
+			s.auditRecord(domain.AuditRecord{Action: "eventsub.reconcile", Status: "failed", Detail: err.Error()})
 			return
 		}
 		s.log.Info("EventSub reconciled", "created", created, "deleted", deleted)
-		s.auditRecord(AuditRecord{
+		s.auditRecord(domain.AuditRecord{
 			Action: "eventsub.reconcile",
 			Status: "ok",
 			Detail: fmt.Sprintf("created=%d deleted=%d", created, deleted),

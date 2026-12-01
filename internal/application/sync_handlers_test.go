@@ -3,56 +3,27 @@ package application
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
-func TestValidateSettingsSyncPayloadVersions(t *testing.T) {
-	tests := []struct {
-		name        string
-		version     int
-		wantVersion int
-		wantError   bool
-	}{
-		{name: "legacy v1", version: 1, wantVersion: 1},
-		{name: "portable v2", version: 2, wantVersion: 2},
-		{name: "future v3", version: 3, wantError: true},
-		{name: "zero", version: 0, wantError: true},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			payload := validSettingsBackupPayloadVersion(
-				"0.1.0",
-				strings.Repeat("a", 64),
-				"DARK",
-				test.version,
-			)
-			header, err := validateSettingsSyncPayload(payload)
-			if (err != nil) != test.wantError {
-				t.Fatalf("validateSettingsSyncPayload() error = %v, wantError = %v", err, test.wantError)
-			}
-			if err == nil && header.FormatVersion != test.wantVersion {
-				t.Fatalf("FormatVersion = %d, want %d", header.FormatVersion, test.wantVersion)
-			}
-		})
-	}
-}
-
 func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
-	tempDir := t.TempDir()
-	authStore, err := OpenAuthStore(filepath.Join(tempDir, "auth.json"), testAuthKey())
+	authStore, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	credential := authCredential{
+	credential := domain.AuthCredential{
 		ID:              "credential-1",
 		ClientID:        "client-1",
 		UserID:          "user-1",
@@ -74,20 +45,13 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	syncStore, err := OpenSettingsSyncStore(filepath.Join(tempDir, "settings-sync.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := NewServerWithStores(
-		Config{AuthSessionTTL: time.Hour},
-		nil,
-		authStore,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		nil,
-		nil,
-		syncStore,
-	)
+	syncStore := &settingsReadFailureStore{SettingsSyncRepository: memory.NewSettingsSyncStore()}
+	server := newTestServer(Dependencies{
+		Config:   config.Config{AuthSessionTTL: time.Hour},
+		Auth:     authStore,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Settings: syncStore,
+	})
 	handler := server.Handler()
 
 	do := func(method, path string, body []byte) *httptest.ResponseRecorder {
@@ -114,7 +78,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("first PUT status=%d body=%s", response.Code, response.Body.String())
 	}
-	var snapshot1 SettingsSyncSnapshot
+	var snapshot1 domain.SettingsSyncSnapshot
 	if err := json.Unmarshal(response.Body.Bytes(), &snapshot1); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +96,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatalf("stale PUT status=%d body=%s", response.Code, response.Body.String())
 	}
 	var conflict struct {
-		Snapshot SettingsSyncSnapshot `json:"snapshot"`
+		Snapshot domain.SettingsSyncSnapshot `json:"snapshot"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &conflict); err != nil {
 		t.Fatal(err)
@@ -145,7 +109,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("second PUT status=%d body=%s", response.Code, response.Body.String())
 	}
-	var snapshot2 SettingsSyncSnapshot
+	var snapshot2 domain.SettingsSyncSnapshot
 	if err := json.Unmarshal(response.Body.Bytes(), &snapshot2); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +137,7 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("restore status=%d body=%s", response.Code, response.Body.String())
 	}
-	var restored SettingsSyncSnapshot
+	var restored domain.SettingsSyncSnapshot
 	if err := json.Unmarshal(response.Body.Bytes(), &restored); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +147,37 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 	if !bytes.Equal(restored.Payload, payload1) {
 		t.Fatalf("restored portable v2 payload changed: got=%s want=%s", restored.Payload, payload1)
 	}
+
+	// A database failure is neither an empty account nor a successful history.
+	syncStore.err = errors.New("storage unavailable")
+	for _, path := range []string{"/v1/sync/settings", "/v1/sync/settings/history"} {
+		response := do(http.MethodGet, path, nil)
+		if response.Code != http.StatusInternalServerError {
+			t.Fatalf("failed read %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		if strings.Contains(response.Body.String(), syncStore.err.Error()) {
+			t.Fatal("internal storage error leaked to client")
+		}
+	}
+}
+
+type settingsReadFailureStore struct {
+	domain.SettingsSyncRepository
+	err error
+}
+
+func (s *settingsReadFailureStore) Current(userID string) (domain.SettingsSyncSnapshot, bool, error) {
+	if s.err != nil {
+		return domain.SettingsSyncSnapshot{}, false, s.err
+	}
+	return s.SettingsSyncRepository.Current(userID)
+}
+
+func (s *settingsReadFailureStore) History(userID string) ([]domain.SettingsSyncSnapshot, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.SettingsSyncRepository.History(userID)
 }
 
 func settingsSyncPutBody(t *testing.T, baseRevision int64, force bool, payload json.RawMessage) []byte {

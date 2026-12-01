@@ -1,157 +1,159 @@
 package memory
 
 import (
-	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
+
+type authState struct {
+	Credentials map[string]domain.AuthCredentialRecord
+	Sessions    map[string]domain.AuthSessionRecord
+	Pending     map[string]domain.PendingAuthRecord
+	Handoffs    map[string]domain.AuthHandoffRecord
+}
 
 type AuthStore struct {
 	mu    sync.RWMutex
 	aead  cipher.AEAD
-	state authDiskState
+	state authState
 }
 
-func OpenAuthStore(_ string, base64Key string) (*AuthStore, error) {
-	key, err := decodeAuthKey(base64Key)
+var _ domain.AuthRepository = (*AuthStore)(nil)
+
+// NewAuthStore constructs an isolated auth repository with the configured encryption key.
+func NewAuthStore(base64Key string) (*AuthStore, error) {
+	key, err := config.DecodeAuthKey(base64Key)
 	if err != nil {
 		return nil, err
 	}
-	block, err := aes.NewCipher(key)
+	aead, err := security.NewAESGCM(key)
 	if err != nil {
-		return nil, fmt.Errorf("create auth cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("create auth AEAD: %w", err)
+		return nil, err
 	}
 	return &AuthStore{
 		aead: aead,
-		state: authDiskState{
-			Version:     1,
-			Credentials: map[string]authCredentialRecord{},
-			Sessions:    map[string]authSessionRecord{},
-			Pending:     map[string]pendingAuthRecord{},
-			Handoffs:    map[string]authHandoffRecord{},
+		state: authState{
+			Credentials: map[string]domain.AuthCredentialRecord{},
+			Sessions:    map[string]domain.AuthSessionRecord{},
+			Pending:     map[string]domain.PendingAuthRecord{},
+			Handoffs:    map[string]domain.AuthHandoffRecord{},
 		},
 	}, nil
 }
-func (s *AuthStore) PutPending(state string, record pendingAuthRecord) error {
+func (s *AuthStore) PutPending(state string, record domain.PendingAuthRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cleanupExpiredLocked(time.Now().UTC())
 	for key, existing := range s.state.Pending {
-		if existing.InstallationID == record.InstallationID && secureHashEqual(existing.DeviceHash, record.DeviceHash) {
+		if existing.InstallationID == record.InstallationID && security.EqualHash(existing.DeviceHash, record.DeviceHash) {
 			delete(s.state.Pending, key)
 		}
 	}
-	if len(s.state.Pending) >= maxPendingAuthRecords {
-		return ErrAuthCapacity
+	if len(s.state.Pending) >= domain.MaxPendingAuthRecords {
+		return domain.ErrAuthCapacity
 	}
-	s.state.Pending[hashSecret(state)] = record
-	return s.persistLocked()
+	s.state.Pending[security.HashSecret(state)] = record
+	return nil
 }
 
-func (s *AuthStore) GetPending(state string) (pendingAuthRecord, error) {
+func (s *AuthStore) GetPending(state string) (domain.PendingAuthRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	record, ok := s.state.Pending[hashSecret(state)]
+	record, ok := s.state.Pending[security.HashSecret(state)]
 	if !ok {
-		return pendingAuthRecord{}, ErrAuthNotFound
+		return domain.PendingAuthRecord{}, domain.ErrAuthNotFound
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
-		return pendingAuthRecord{}, ErrAuthExpired
+		return domain.PendingAuthRecord{}, domain.ErrAuthExpired
 	}
 	return record, nil
 }
 
-func (s *AuthStore) ConsumePending(state string) (pendingAuthRecord, error) {
+func (s *AuthStore) ConsumePending(state string) (domain.PendingAuthRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(state)
+	key := security.HashSecret(state)
 	record, ok := s.state.Pending[key]
 	if !ok {
-		return pendingAuthRecord{}, ErrAuthNotFound
+		return domain.PendingAuthRecord{}, domain.ErrAuthNotFound
 	}
 	delete(s.state.Pending, key)
-	if err := s.persistLocked(); err != nil {
-		return pendingAuthRecord{}, err
-	}
 	if time.Now().UTC().After(record.ExpiresAt) {
-		return pendingAuthRecord{}, ErrAuthExpired
+		return domain.PendingAuthRecord{}, domain.ErrAuthExpired
 	}
 	return record, nil
 }
 
-func (s *AuthStore) PutHandoff(code string, record authHandoffRecord) error {
+func (s *AuthStore) PutHandoff(code string, record domain.AuthHandoffRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, existing := range s.state.Handoffs {
-		if existing.InstallationID == record.InstallationID && secureHashEqual(existing.DeviceHash, record.DeviceHash) {
+		if existing.InstallationID == record.InstallationID && security.EqualHash(existing.DeviceHash, record.DeviceHash) {
 			delete(s.state.Handoffs, key)
 		}
 	}
-	s.state.Handoffs[hashSecret(code)] = record
+	s.state.Handoffs[security.HashSecret(code)] = record
 	s.cleanupExpiredLocked(time.Now().UTC())
-	if len(s.state.Handoffs) > maxAuthHandoffs {
-		delete(s.state.Handoffs, hashSecret(code))
+	if len(s.state.Handoffs) > domain.MaxAuthHandoffs {
+		delete(s.state.Handoffs, security.HashSecret(code))
 		s.cleanupExpiredLocked(time.Now().UTC())
-		if err := s.persistLocked(); err != nil {
-			return err
-		}
-		return ErrAuthCapacity
+		return domain.ErrAuthCapacity
 	}
-	return s.persistLocked()
+	return nil
 }
 
-func (s *AuthStore) ConsumeHandoff(code, installationID, deviceSecret, state string) (authHandoffRecord, error) {
+func (s *AuthStore) ConsumeHandoff(code, installationID, deviceSecret, state string) (domain.AuthHandoffRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(code)
+	key := security.HashSecret(code)
 	record, ok := s.state.Handoffs[key]
 	if !ok {
-		return authHandoffRecord{}, ErrAuthNotFound
+		return domain.AuthHandoffRecord{}, domain.ErrAuthNotFound
 	}
 	if time.Now().UTC().After(record.ExpiresAt) {
 		delete(s.state.Handoffs, key)
-		_ = s.persistLocked()
-		return authHandoffRecord{}, ErrAuthExpired
+		return domain.AuthHandoffRecord{}, domain.ErrAuthExpired
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
-		return authHandoffRecord{}, ErrAuthDeviceMismatch
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
+		return domain.AuthHandoffRecord{}, domain.ErrAuthDeviceMismatch
 	}
-	if !secureHashEqual(record.StateHash, hashSecret(state)) {
-		return authHandoffRecord{}, ErrAuthStateMismatch
+	if !security.EqualHash(record.StateHash, security.HashSecret(state)) {
+		return domain.AuthHandoffRecord{}, domain.ErrAuthStateMismatch
 	}
 	delete(s.state.Handoffs, key)
-	if err := s.persistLocked(); err != nil {
-		return authHandoffRecord{}, err
-	}
 	return record, nil
 }
 
-func (s *AuthStore) PutCredential(credential authCredential) error {
+func (s *AuthStore) PutCredential(credential domain.AuthCredential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.setCredentialLocked(credential); err != nil {
-		return err
+	return s.setCredentialLocked(credential)
+}
+
+// UpdateCredential preserves the existing credential identity and cannot
+// resurrect an authorization deleted while a refresh was in flight.
+func (s *AuthStore) UpdateCredential(credential domain.AuthCredential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.state.Credentials[credential.ID]
+	if !ok || existing.ClientID != credential.ClientID || existing.UserID != credential.UserID {
+		return domain.ErrAuthNotFound
 	}
-	return s.persistLocked()
+	return s.setCredentialLocked(credential)
 }
 
 func (s *AuthStore) PutCredentialAndHandoff(
-	credential authCredential,
+	credential domain.AuthCredential,
 	code string,
-	record authHandoffRecord,
+	record domain.AuthHandoffRecord,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -162,34 +164,31 @@ func (s *AuthStore) PutCredentialAndHandoff(
 		return err
 	}
 	for key, existing := range s.state.Handoffs {
-		if existing.InstallationID == record.InstallationID && secureHashEqual(existing.DeviceHash, record.DeviceHash) {
+		if existing.InstallationID == record.InstallationID && security.EqualHash(existing.DeviceHash, record.DeviceHash) {
 			delete(s.state.Handoffs, key)
 		}
 	}
-	handoffKey := hashSecret(code)
+	handoffKey := security.HashSecret(code)
 	s.state.Handoffs[handoffKey] = record
 	s.cleanupExpiredLocked(time.Now().UTC())
-	if len(s.state.Handoffs) > maxAuthHandoffs {
+	if len(s.state.Handoffs) > domain.MaxAuthHandoffs {
 		delete(s.state.Handoffs, handoffKey)
 		s.cleanupExpiredLocked(time.Now().UTC())
-		if err := s.persistLocked(); err != nil {
-			return err
-		}
-		return ErrAuthCapacity
+		return domain.ErrAuthCapacity
 	}
-	return s.persistLocked()
+	return nil
 }
 
-func (s *AuthStore) setCredentialLocked(credential authCredential) error {
-	access, err := s.seal(credential.ID+":access", credential.AccessToken)
+func (s *AuthStore) setCredentialLocked(credential domain.AuthCredential) error {
+	access, err := security.Seal(s.aead, credential.ID+":access", credential.AccessToken)
 	if err != nil {
 		return err
 	}
-	refresh, err := s.seal(credential.ID+":refresh", credential.RefreshToken)
+	refresh, err := security.Seal(s.aead, credential.ID+":refresh", credential.RefreshToken)
 	if err != nil {
 		return err
 	}
-	s.state.Credentials[credential.ID] = authCredentialRecord{
+	s.state.Credentials[credential.ID] = domain.AuthCredentialRecord{
 		ID:              credential.ID,
 		ClientID:        credential.ClientID,
 		UserID:          credential.UserID,
@@ -204,22 +203,22 @@ func (s *AuthStore) setCredentialLocked(credential authCredential) error {
 	return nil
 }
 
-func (s *AuthStore) GetCredential(id string) (authCredential, error) {
+func (s *AuthStore) GetCredential(id string) (domain.AuthCredential, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	record, ok := s.state.Credentials[id]
 	if !ok {
-		return authCredential{}, ErrAuthNotFound
+		return domain.AuthCredential{}, domain.ErrAuthNotFound
 	}
-	access, err := s.open(id+":access", record.AccessToken)
+	access, err := security.Open(s.aead, id+":access", record.AccessToken)
 	if err != nil {
-		return authCredential{}, err
+		return domain.AuthCredential{}, err
 	}
-	refresh, err := s.open(id+":refresh", record.RefreshToken)
+	refresh, err := security.Open(s.aead, id+":refresh", record.RefreshToken)
 	if err != nil {
-		return authCredential{}, err
+		return domain.AuthCredential{}, err
 	}
-	return authCredential{
+	return domain.AuthCredential{
 		ID:              record.ID,
 		ClientID:        record.ClientID,
 		UserID:          record.UserID,
@@ -233,29 +232,29 @@ func (s *AuthStore) GetCredential(id string) (authCredential, error) {
 	}, nil
 }
 
-func (s *AuthStore) CredentialForInstallation(installationID, deviceSecret string) (authCredential, error) {
+func (s *AuthStore) CredentialForInstallation(installationID, deviceSecret string) (domain.AuthCredential, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := time.Now().UTC()
-	deviceHash := hashSecret(deviceSecret)
+	deviceHash := security.HashSecret(deviceSecret)
 	for _, session := range s.state.Sessions {
 		if session.InstallationID != installationID || now.After(session.ExpiresAt) ||
-			!secureHashEqual(session.DeviceHash, deviceHash) {
+			!security.EqualHash(session.DeviceHash, deviceHash) {
 			continue
 		}
 		record, ok := s.state.Credentials[session.CredentialID]
 		if !ok {
-			return authCredential{}, ErrAuthNotFound
+			return domain.AuthCredential{}, domain.ErrAuthNotFound
 		}
-		access, err := s.open(record.ID+":access", record.AccessToken)
+		access, err := security.Open(s.aead, record.ID+":access", record.AccessToken)
 		if err != nil {
-			return authCredential{}, err
+			return domain.AuthCredential{}, err
 		}
-		refresh, err := s.open(record.ID+":refresh", record.RefreshToken)
+		refresh, err := security.Open(s.aead, record.ID+":refresh", record.RefreshToken)
 		if err != nil {
-			return authCredential{}, err
+			return domain.AuthCredential{}, err
 		}
-		return authCredential{
+		return domain.AuthCredential{
 			ID:              record.ID,
 			ClientID:        record.ClientID,
 			UserID:          record.UserID,
@@ -268,21 +267,21 @@ func (s *AuthStore) CredentialForInstallation(installationID, deviceSecret strin
 			UpdatedAt:       record.UpdatedAt,
 		}, nil
 	}
-	return authCredential{}, ErrAuthNotFound
+	return domain.AuthCredential{}, domain.ErrAuthNotFound
 }
 
 func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret string, ttl time.Duration) (string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Credentials[credentialID]; !ok {
-		return "", time.Time{}, ErrAuthNotFound
+		return "", time.Time{}, domain.ErrAuthNotFound
 	}
 	now := time.Now().UTC()
-	expectedDeviceHash := hashSecret(deviceSecret)
+	expectedDeviceHash := security.HashSecret(deviceSecret)
 	for _, existing := range s.state.Sessions {
 		if existing.InstallationID == installationID && !now.After(existing.ExpiresAt) &&
-			!secureHashEqual(existing.DeviceHash, expectedDeviceHash) {
-			return "", time.Time{}, ErrAuthDeviceMismatch
+			!security.EqualHash(existing.DeviceHash, expectedDeviceHash) {
+			return "", time.Time{}, domain.ErrAuthDeviceMismatch
 		}
 	}
 	for key, existing := range s.state.Sessions {
@@ -290,15 +289,15 @@ func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret str
 			delete(s.state.Sessions, key)
 		}
 	}
-	if len(s.state.Sessions) >= maxAuthSessions {
-		return "", time.Time{}, ErrAuthCapacity
+	if len(s.state.Sessions) >= domain.MaxAuthSessions {
+		return "", time.Time{}, domain.ErrAuthCapacity
 	}
-	token, err := randomToken("fsv1_", 32)
+	token, err := security.RandomToken("fsv1_", 32)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	expiresAt := now.Add(ttl)
-	s.state.Sessions[hashSecret(token)] = authSessionRecord{
+	s.state.Sessions[security.HashSecret(token)] = domain.AuthSessionRecord{
 		CredentialID:   credentialID,
 		InstallationID: installationID,
 		DeviceHash:     expectedDeviceHash,
@@ -306,19 +305,16 @@ func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret str
 		ExpiresAt:      expiresAt,
 	}
 	s.cleanupExpiredLocked(now)
-	if err := s.persistLocked(); err != nil {
-		return "", time.Time{}, err
-	}
 	return token, expiresAt, nil
 }
 
-func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, renewTTL time.Duration) (authSessionRecord, error) {
+func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, renewTTL time.Duration) (domain.AuthSessionRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(token)
+	key := security.HashSecret(token)
 	record, ok := s.state.Sessions[key]
 	if !ok {
-		return authSessionRecord{}, ErrAuthNotFound
+		return domain.AuthSessionRecord{}, domain.ErrAuthNotFound
 	}
 	now := time.Now().UTC()
 	if now.After(record.ExpiresAt) {
@@ -326,18 +322,14 @@ func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, r
 		if !s.credentialInUseLocked(record.CredentialID) {
 			delete(s.state.Credentials, record.CredentialID)
 		}
-		_ = s.persistLocked()
-		return authSessionRecord{}, ErrAuthExpired
+		return domain.AuthSessionRecord{}, domain.ErrAuthExpired
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
-		return authSessionRecord{}, ErrAuthDeviceMismatch
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
+		return domain.AuthSessionRecord{}, domain.ErrAuthDeviceMismatch
 	}
 	if renewTTL > 0 && record.ExpiresAt.Before(now.Add(renewTTL/2)) {
 		record.ExpiresAt = now.Add(renewTTL)
 		s.state.Sessions[key] = record
-		if err := s.persistLocked(); err != nil {
-			return authSessionRecord{}, err
-		}
 	}
 	return record, nil
 }
@@ -349,16 +341,16 @@ func (s *AuthStore) ResolveSession(token, installationID, deviceSecret string, r
 func (s *AuthStore) SessionAccount(token, installationID, deviceSecret string) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	record, ok := s.state.Sessions[hashSecret(token)]
+	record, ok := s.state.Sessions[security.HashSecret(token)]
 	if !ok {
-		return "", false, ErrAuthNotFound
+		return "", false, domain.ErrAuthNotFound
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
-		return "", false, ErrAuthDeviceMismatch
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
+		return "", false, domain.ErrAuthDeviceMismatch
 	}
 	credential, ok := s.state.Credentials[record.CredentialID]
 	if !ok || strings.TrimSpace(credential.UserID) == "" {
-		return "", false, ErrAuthNotFound
+		return "", false, domain.ErrAuthNotFound
 	}
 	return credential.UserID, time.Now().UTC().After(record.ExpiresAt), nil
 }
@@ -366,19 +358,19 @@ func (s *AuthStore) SessionAccount(token, installationID, deviceSecret string) (
 func (s *AuthStore) DeleteSession(token, installationID, deviceSecret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := hashSecret(token)
+	key := security.HashSecret(token)
 	record, ok := s.state.Sessions[key]
 	if !ok {
-		return ErrAuthNotFound
+		return domain.ErrAuthNotFound
 	}
-	if record.InstallationID != installationID || !secureHashEqual(record.DeviceHash, hashSecret(deviceSecret)) {
-		return ErrAuthDeviceMismatch
+	if record.InstallationID != installationID || !security.EqualHash(record.DeviceHash, security.HashSecret(deviceSecret)) {
+		return domain.ErrAuthDeviceMismatch
 	}
 	delete(s.state.Sessions, key)
 	if !s.credentialInUseLocked(record.CredentialID) {
 		delete(s.state.Credentials, record.CredentialID)
 	}
-	return s.persistLocked()
+	return nil
 }
 
 // InstallationBinding reports whether any auth artifact belongs to this installation and
@@ -386,14 +378,14 @@ func (s *AuthStore) DeleteSession(token, installationID, deviceSecret string) er
 func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	deviceHash := hashSecret(deviceSecret)
+	deviceHash := security.HashSecret(deviceSecret)
 	foundInstallation := false
 	for _, session := range s.state.Sessions {
 		if session.InstallationID != installationID {
 			continue
 		}
 		foundInstallation = true
-		if secureHashEqual(session.DeviceHash, deviceHash) {
+		if security.EqualHash(session.DeviceHash, deviceHash) {
 			return true, nil
 		}
 	}
@@ -402,7 +394,7 @@ func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bo
 			continue
 		}
 		foundInstallation = true
-		if secureHashEqual(pending.DeviceHash, deviceHash) {
+		if security.EqualHash(pending.DeviceHash, deviceHash) {
 			return true, nil
 		}
 	}
@@ -411,14 +403,14 @@ func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bo
 			continue
 		}
 		foundInstallation = true
-		if secureHashEqual(handoff.DeviceHash, deviceHash) {
+		if security.EqualHash(handoff.DeviceHash, deviceHash) {
 			return true, nil
 		}
 	}
 	if foundInstallation {
-		return false, ErrAuthDeviceMismatch
+		return false, domain.ErrAuthDeviceMismatch
 	}
-	return false, ErrAuthNotFound
+	return false, domain.ErrAuthNotFound
 }
 
 // RevokeInstallation removes every authentication artifact bound to one app installation.
@@ -427,78 +419,84 @@ func (s *AuthStore) InstallationBinding(installationID, deviceSecret string) (bo
 func (s *AuthStore) RevokeInstallation(installationID, deviceSecret string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	deviceHash := hashSecret(deviceSecret)
-	removedSessions := 0
-	mutated := false
+	deviceHash := security.HashSecret(deviceSecret)
+
+	// Validate the entire target set before making any change. An incompatible
+	// pending authorization or handoff must not partially revoke a valid session.
+	var sessions, pendingRecords, handoffs []string
 	for key, session := range s.state.Sessions {
 		if session.InstallationID != installationID {
 			continue
 		}
-		if !secureHashEqual(session.DeviceHash, deviceHash) {
-			return 0, ErrAuthDeviceMismatch
+		if !security.EqualHash(session.DeviceHash, deviceHash) {
+			return 0, domain.ErrAuthDeviceMismatch
 		}
-		removedSessions++
-		mutated = true
-		delete(s.state.Sessions, key)
+		sessions = append(sessions, key)
 	}
 	for key, pending := range s.state.Pending {
 		if pending.InstallationID != installationID {
 			continue
 		}
-		if !secureHashEqual(pending.DeviceHash, deviceHash) {
-			return 0, ErrAuthDeviceMismatch
+		if !security.EqualHash(pending.DeviceHash, deviceHash) {
+			return 0, domain.ErrAuthDeviceMismatch
 		}
-		mutated = true
-		delete(s.state.Pending, key)
+		pendingRecords = append(pendingRecords, key)
 	}
 	for key, handoff := range s.state.Handoffs {
 		if handoff.InstallationID != installationID {
 			continue
 		}
-		if !secureHashEqual(handoff.DeviceHash, deviceHash) {
-			return 0, ErrAuthDeviceMismatch
+		if !security.EqualHash(handoff.DeviceHash, deviceHash) {
+			return 0, domain.ErrAuthDeviceMismatch
 		}
-		mutated = true
+		handoffs = append(handoffs, key)
+	}
+	if len(sessions)+len(pendingRecords)+len(handoffs) == 0 {
+		return 0, nil
+	}
+	for _, key := range sessions {
+		delete(s.state.Sessions, key)
+	}
+	for _, key := range pendingRecords {
+		delete(s.state.Pending, key)
+	}
+	for _, key := range handoffs {
 		delete(s.state.Handoffs, key)
 	}
 	for id := range s.state.Credentials {
 		if !s.credentialInUseLocked(id) {
-			mutated = true
 			delete(s.state.Credentials, id)
 		}
 	}
-	if !mutated {
-		return 0, nil
-	}
-	return removedSessions, s.persistLocked()
+	return len(sessions), nil
 }
 
 // AccountRevocationTargets returns active-session installations and decrypted Twitch
 // credentials currently associated with one Twitch user. The snapshot is used to remove external
 // delivery surfaces and best-effort revoke access tokens before deleting the auth records.
-func (s *AuthStore) AccountRevocationTargets(userID string) (accountRevocationTargets, error) {
+func (s *AuthStore) AccountRevocationTargets(userID string) (domain.AccountRevocationTargets, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
-		return accountRevocationTargets{}, ErrAuthNotFound
+		return domain.AccountRevocationTargets{}, domain.ErrAuthNotFound
 	}
 	credentialIDs := make(map[string]struct{})
-	credentials := make([]authCredential, 0)
+	credentials := make([]domain.AuthCredential, 0)
 	for id, record := range s.state.Credentials {
 		if record.UserID != userID {
 			continue
 		}
-		access, err := s.open(id+":access", record.AccessToken)
+		access, err := security.Open(s.aead, id+":access", record.AccessToken)
 		if err != nil {
-			return accountRevocationTargets{}, err
+			return domain.AccountRevocationTargets{}, err
 		}
-		refresh, err := s.open(id+":refresh", record.RefreshToken)
+		refresh, err := security.Open(s.aead, id+":refresh", record.RefreshToken)
 		if err != nil {
-			return accountRevocationTargets{}, err
+			return domain.AccountRevocationTargets{}, err
 		}
 		credentialIDs[id] = struct{}{}
-		credentials = append(credentials, authCredential{
+		credentials = append(credentials, domain.AuthCredential{
 			ID:              record.ID,
 			ClientID:        record.ClientID,
 			UserID:          record.UserID,
@@ -523,7 +521,7 @@ func (s *AuthStore) AccountRevocationTargets(userID string) (accountRevocationTa
 	}
 	sort.Strings(installationIDs)
 	sort.Slice(credentials, func(i, j int) bool { return credentials[i].ID < credentials[j].ID })
-	return accountRevocationTargets{
+	return domain.AccountRevocationTargets{
 		InstallationIDs: installationIDs,
 		Credentials:     credentials,
 	}, nil
@@ -532,12 +530,12 @@ func (s *AuthStore) AccountRevocationTargets(userID string) (accountRevocationTa
 // RevokeAccount removes every Ferventio auth session and OAuth artifact associated with
 // one Twitch user. Extra installation IDs come from the push-registration store so stale
 // pending OAuth records on already signed-out devices are also cleared.
-func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) (accountRevocationResult, error) {
+func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) (domain.AccountRevocationResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
-		return accountRevocationResult{}, ErrAuthNotFound
+		return domain.AccountRevocationResult{}, domain.ErrAuthNotFound
 	}
 	credentialIDs := make(map[string]struct{})
 	for id, credential := range s.state.Credentials {
@@ -551,8 +549,7 @@ func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) 
 			installations[installationID] = struct{}{}
 		}
 	}
-	result := accountRevocationResult{}
-	mutated := false
+	result := domain.AccountRevocationResult{}
 	for key, session := range s.state.Sessions {
 		if _, ok := credentialIDs[session.CredentialID]; !ok {
 			continue
@@ -560,7 +557,6 @@ func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) 
 		installations[session.InstallationID] = struct{}{}
 		delete(s.state.Sessions, key)
 		result.RemovedSessions++
-		mutated = true
 	}
 	for key, handoff := range s.state.Handoffs {
 		_, credentialMatches := credentialIDs[handoff.CredentialID]
@@ -570,31 +566,24 @@ func (s *AuthStore) RevokeAccount(userID string, extraInstallationIDs []string) 
 		}
 		installations[handoff.InstallationID] = struct{}{}
 		delete(s.state.Handoffs, key)
-		mutated = true
 	}
 	for key, pending := range s.state.Pending {
 		if _, ok := installations[pending.InstallationID]; ok {
 			delete(s.state.Pending, key)
-			mutated = true
 		}
 	}
 	for credentialID := range credentialIDs {
 		if _, ok := s.state.Credentials[credentialID]; ok {
 			delete(s.state.Credentials, credentialID)
 			result.RemovedCredentials++
-			mutated = true
 		}
 	}
 	for credentialID := range s.state.Credentials {
 		if !s.credentialInUseLocked(credentialID) {
 			delete(s.state.Credentials, credentialID)
-			mutated = true
 		}
 	}
-	if !mutated {
-		return result, nil
-	}
-	return result, s.persistLocked()
+	return result, nil
 }
 
 // DeleteCredentialIfUnused removes an OAuth credential left behind by a consumed handoff
@@ -610,7 +599,7 @@ func (s *AuthStore) DeleteCredentialIfUnused(credentialID string) error {
 		return nil
 	}
 	delete(s.state.Credentials, credentialID)
-	return s.persistLocked()
+	return nil
 }
 
 func (s *AuthStore) credentialInUseLocked(credentialID string) bool {
@@ -625,48 +614,6 @@ func (s *AuthStore) credentialInUseLocked(credentialID string) bool {
 		}
 	}
 	return false
-}
-
-func (s *AuthStore) seal(aad, plaintext string) (encryptedValue, error) {
-	return sealAuthValue(s.aead, aad, plaintext)
-}
-
-func (s *AuthStore) open(aad string, value encryptedValue) (string, error) {
-	return openAuthValue(s.aead, aad, value)
-}
-
-func sealAuthValue(aead cipher.AEAD, aad, plaintext string) (encryptedValue, error) {
-	if aead == nil {
-		return encryptedValue{}, errors.New("auth encryption is not configured")
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return encryptedValue{}, fmt.Errorf("generate auth nonce: %w", err)
-	}
-	ciphertext := aead.Seal(nil, nonce, []byte(plaintext), []byte(aad))
-	return encryptedValue{
-		Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
-		Ciphertext: base64.RawURLEncoding.EncodeToString(ciphertext),
-	}, nil
-}
-
-func openAuthValue(aead cipher.AEAD, aad string, value encryptedValue) (string, error) {
-	if aead == nil {
-		return "", errors.New("auth encryption is not configured")
-	}
-	nonce, err := base64.RawURLEncoding.DecodeString(value.Nonce)
-	if err != nil {
-		return "", fmt.Errorf("decode auth nonce: %w", err)
-	}
-	ciphertext, err := base64.RawURLEncoding.DecodeString(value.Ciphertext)
-	if err != nil {
-		return "", fmt.Errorf("decode auth ciphertext: %w", err)
-	}
-	plaintext, err := aead.Open(nil, nonce, ciphertext, []byte(aad))
-	if err != nil {
-		return "", fmt.Errorf("decrypt auth value: %w", err)
-	}
-	return string(plaintext), nil
 }
 
 func (s *AuthStore) cleanupExpiredLocked(now time.Time) {
@@ -690,43 +637,4 @@ func (s *AuthStore) cleanupExpiredLocked(now time.Time) {
 			delete(s.state.Credentials, id)
 		}
 	}
-}
-
-func (s *AuthStore) ensureMapsLocked() {
-	if s.state.Credentials == nil {
-		s.state.Credentials = map[string]authCredentialRecord{}
-	}
-	if s.state.Sessions == nil {
-		s.state.Sessions = map[string]authSessionRecord{}
-	}
-	if s.state.Pending == nil {
-		s.state.Pending = map[string]pendingAuthRecord{}
-	}
-	if s.state.Handoffs == nil {
-		s.state.Handoffs = map[string]authHandoffRecord{}
-	}
-}
-
-func (s *AuthStore) persistLocked() error {
-	s.ensureMapsLocked()
-	return nil
-}
-func randomToken(prefix string, size int) (string, error) {
-	buffer := make([]byte, size)
-	if _, err := rand.Read(buffer); err != nil {
-		return "", fmt.Errorf("generate secure token: %w", err)
-	}
-	return prefix + base64.RawURLEncoding.EncodeToString(buffer), nil
-}
-
-func hashSecret(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-func secureHashEqual(left, right string) bool {
-	if len(left) != len(right) || left == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
 }

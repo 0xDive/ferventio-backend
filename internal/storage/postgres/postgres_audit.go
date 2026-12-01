@@ -1,22 +1,16 @@
 package postgres
 
 import (
-	. "github.com/0xDive/ferventio-backend/internal/domain"
-	"log/slog"
-	"strings"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
-func (s *PostgresStorage) Append(record AuditRecord) error {
-	record.Action = truncateAuditText(record.Action, 128)
-	record.Status = truncateAuditText(record.Status, 64)
-	record.InstallationID = truncateAuditText(record.InstallationID, 256)
-	record.UserID = truncateAuditText(record.UserID, 256)
-	record.ChannelID = truncateAuditText(record.ChannelID, 256)
-	record.EventID = truncateAuditText(record.EventID, 256)
-	record.Detail = truncateAuditText(record.Detail, 1_000)
+func (s *PostgresStorage) Append(record domain.AuditRecord) error {
+	record = domain.NormalizeAuditRecord(record)
 	if record.ID == "" {
-		value, err := RandomToken("audit_", 12)
+		value, err := security.RandomToken("audit_", 12)
 		if err != nil {
 			return err
 		}
@@ -47,17 +41,13 @@ func (s *PostgresStorage) Append(record AuditRecord) error {
 			SELECT id FROM audit_records
 			ORDER BY timestamp DESC, id DESC
 			OFFSET $1
-		)`, MaxAuditRecords); err != nil {
+		)`, domain.MaxAuditRecords); err != nil {
 		return fmtDatabase("trim audit records", err)
 	}
 	return commitDatabaseTx(ctx, tx, "audit append")
 }
 
-func (s *PostgresStorage) ListAudit(limit int) []AuditRecord {
-	return s.listAudit(limit)
-}
-
-func (s *PostgresStorage) listAudit(limit int) []AuditRecord {
+func (s *PostgresStorage) ListAudit(limit int) ([]domain.AuditRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -68,38 +58,23 @@ func (s *PostgresStorage) listAudit(limit int) []AuditRecord {
 		ORDER BY timestamp DESC, id DESC
 		LIMIT $1`, limit)
 	if err != nil {
-		slog.Error("list audit records", "error", err)
-		return nil
+		return nil, fmtDatabase("list audit records", err)
 	}
 	defer rows.Close()
-	result := make([]AuditRecord, 0, limit)
+	result := make([]domain.AuditRecord, 0, limit)
 	for rows.Next() {
-		var record AuditRecord
+		var record domain.AuditRecord
 		if err := rows.Scan(
 			&record.ID, &record.Timestamp, &record.Action, &record.Status,
 			&record.InstallationID, &record.UserID, &record.ChannelID,
 			&record.EventID, &record.Detail,
 		); err != nil {
-			slog.Error("scan audit record", "error", err)
-			return nil
+			return nil, fmtDatabase("scan audit record", err)
 		}
 		result = append(result, record)
 	}
 	if err := rows.Err(); err != nil {
-		slog.Error("iterate audit records", "error", err)
-		return nil
+		return nil, fmtDatabase("iterate audit records", err)
 	}
-	return result
-}
-
-func truncateAuditText(value string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	value = strings.ToValidUTF8(value, "�")
-	runes := []rune(value)
-	if len(runes) <= maxRunes {
-		return value
-	}
-	return string(runes[:maxRunes])
+	return result, nil
 }

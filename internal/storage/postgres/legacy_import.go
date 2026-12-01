@@ -5,13 +5,47 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	. "github.com/0xDive/ferventio-backend/internal/domain"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
+
+// Legacy file envelopes belong to this importer; their JSON keys are kept stable.
+type legacyAuthState struct {
+	Version     int                                    `json:"version"`
+	Credentials map[string]domain.AuthCredentialRecord `json:"credentials"`
+	Sessions    map[string]domain.AuthSessionRecord    `json:"sessions"`
+	Pending     map[string]domain.PendingAuthRecord    `json:"pending"`
+	Handoffs    map[string]domain.AuthHandoffRecord    `json:"handoffs"`
+}
+
+type legacyDeliveryState struct {
+	Version       int                                        `json:"version"`
+	Records       map[string]domain.DeliveryRecord           `json:"records"`
+	Seen          map[string]time.Time                       `json:"seenEventSubMessages"`
+	EventSubInbox map[string]domain.EventSubInboxRecord      `json:"eventSubInbox,omitempty"`
+	ChannelStates map[string]domain.ChannelNotificationState `json:"channelStates,omitempty"`
+}
+
+type legacyAuditState struct {
+	Version int                  `json:"version"`
+	Records []domain.AuditRecord `json:"records"`
+}
+
+type legacySettingsUserState struct {
+	Current *domain.SettingsSyncSnapshot  `json:"current,omitempty"`
+	History []domain.SettingsSyncSnapshot `json:"history,omitempty"`
+}
+
+type legacySettingsState struct {
+	Version int                                `json:"version"`
+	Users   map[string]legacySettingsUserState `json:"users"`
+}
 
 // LegacyImportReport summarizes a one-time import from the pre-PostgreSQL backend.
 type LegacyImportReport struct {
@@ -67,7 +101,7 @@ func ImportLegacyState(ctx context.Context, storage *PostgresStorage, directory 
 }
 
 func importLegacyRegistrations(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var registrations map[string]Registration
+	var registrations map[string]domain.Registration
 	found, err := readLegacyJSON(path, &registrations)
 	if err != nil || !found {
 		return err
@@ -79,7 +113,7 @@ func importLegacyRegistrations(ctx context.Context, tx databaseExecutor, path st
 			registration.InstallationID = key
 		}
 		if registration.DeviceSecretHash == "" && registration.DeviceSecret != "" {
-			registration.DeviceSecretHash = HashSecret(registration.DeviceSecret)
+			registration.DeviceSecretHash = security.HashSecret(registration.DeviceSecret)
 		}
 		if registration.DeviceSecretHash == "" {
 			return fmt.Errorf("legacy registration %q has no device secret", registration.InstallationID)
@@ -128,7 +162,7 @@ func importLegacyRegistrations(ctx context.Context, tx databaseExecutor, path st
 }
 
 func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *PostgresStorage, path string, report *LegacyImportReport) error {
-	var state AuthDiskState
+	var state legacyAuthState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -141,10 +175,10 @@ func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *Postgre
 		if record.ID == "" {
 			record.ID = id
 		}
-		if _, err := OpenAuthValue(storage.aead, record.ID+":access", record.AccessToken); err != nil {
+		if _, err := security.Open(storage.aead, record.ID+":access", record.AccessToken); err != nil {
 			return fmt.Errorf("validate legacy credential %q: %w", record.ID, err)
 		}
-		if _, err := OpenAuthValue(storage.aead, record.ID+":refresh", record.RefreshToken); err != nil {
+		if _, err := security.Open(storage.aead, record.ID+":refresh", record.RefreshToken); err != nil {
 			return fmt.Errorf("validate legacy credential %q: %w", record.ID, err)
 		}
 		_, err := tx.Exec(ctx, `
@@ -224,7 +258,7 @@ func importLegacyAuth(ctx context.Context, tx databaseExecutor, storage *Postgre
 }
 
 func importLegacyDeliveries(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state DeliveryDiskState
+	var state legacyDeliveryState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
@@ -327,14 +361,14 @@ func importLegacyDeliveries(ctx context.Context, tx databaseExecutor, path strin
 }
 
 func importLegacyAudit(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state AuditDiskState
+	var state legacyAuditState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
 	}
 	for _, record := range state.Records {
 		if record.ID == "" {
-			record.ID, err = RandomToken("audit_", 12)
+			record.ID, err = security.RandomToken("audit_", 12)
 			if err != nil {
 				return err
 			}
@@ -360,13 +394,13 @@ func importLegacyAudit(ctx context.Context, tx databaseExecutor, path string, re
 }
 
 func importLegacySettings(ctx context.Context, tx databaseExecutor, path string, report *LegacyImportReport) error {
-	var state SettingsSyncDiskState
+	var state legacySettingsState
 	found, err := readLegacyJSON(path, &state)
 	if err != nil || !found {
 		return err
 	}
 	for userID, userState := range state.Users {
-		snapshots := append([]SettingsSyncSnapshot(nil), userState.History...)
+		snapshots := append([]domain.SettingsSyncSnapshot(nil), userState.History...)
 		if userState.Current != nil {
 			snapshots = append(snapshots, *userState.Current)
 		}

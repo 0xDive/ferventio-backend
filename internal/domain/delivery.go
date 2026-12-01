@@ -46,11 +46,3 @@ type EventSubInboxRecord struct {
 	LastAttemptAt time.Time        `json:"lastAttemptAt,omitempty"`
 	LastError     string           `json:"lastError,omitempty"`
 }
-
-type DeliveryDiskState struct {
-	Version       int                                 `json:"version"`
-	Records       map[string]DeliveryRecord           `json:"records"`
-	Seen          map[string]time.Time                `json:"seenEventSubMessages"`
-	EventSubInbox map[string]EventSubInboxRecord      `json:"eventSubInbox,omitempty"`
-	ChannelStates map[string]ChannelNotificationState `json:"channelStates,omitempty"`
-}

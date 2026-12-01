@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestRateLimiterTokenBucketAndRetryAfter(t *testing.T) {
@@ -68,7 +71,7 @@ func TestRequestClientIPWalksTrustedProxyChainRightToLeft(t *testing.T) {
 }
 
 func TestAuthIPRateLimitReturns429AndAudit(t *testing.T) {
-	cfg := Config{
+	cfg := config.Config{
 		RateLimitGeneralPerMinute:      100,
 		RateLimitGeneralBurst:          10,
 		RateLimitAuthPerMinute:         60,
@@ -80,16 +83,12 @@ func TestAuthIPRateLimitReturns429AndAudit(t *testing.T) {
 		RateLimitMaxKeys:               100,
 		RateLimitIdleTTL:               time.Hour,
 	}
-	audit := newMemoryAuditStore()
-	server := NewServerWithStores(
-		cfg,
-		nil,
-		nil,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		nil,
-		audit,
-	)
+	audit := memory.NewAuditStore()
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Audit:  audit,
+	})
 	handler := server.Handler()
 	first := httptest.NewRecorder()
 	handler.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/v1/auth/mobile/browser", nil))
@@ -107,14 +106,17 @@ func TestAuthIPRateLimitReturns429AndAudit(t *testing.T) {
 	if !strings.Contains(second.Body.String(), "rate limit exceeded") {
 		t.Fatalf("unexpected body: %s", second.Body.String())
 	}
-	records := audit.List(10)
+	records, err := audit.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Action != "security.rate_limit" || !strings.Contains(records[0].Detail, "policy=auth_ip") {
 		t.Fatalf("unexpected audit records: %+v", records)
 	}
 }
 
 func TestEventSubWebhookIsExemptFromGenericIPLimit(t *testing.T) {
-	cfg := Config{
+	cfg := config.Config{
 		RateLimitGeneralPerMinute:      60,
 		RateLimitGeneralBurst:          1,
 		RateLimitAuthPerMinute:         60,
@@ -124,7 +126,10 @@ func TestEventSubWebhookIsExemptFromGenericIPLimit(t *testing.T) {
 		RateLimitAdminPerMinute:        60,
 		RateLimitAdminBurst:            1,
 	}
-	server := NewServer(cfg, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	handler := server.Handler()
 	for attempt := 0; attempt < 3; attempt++ {
 		response := httptest.NewRecorder()
@@ -144,7 +149,7 @@ func TestInstallationRateKeyRequiresBothDeviceValues(t *testing.T) {
 }
 
 func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
-	cfg := Config{
+	cfg := config.Config{
 		EventSubSecret:                 "eventsub-secret-value",
 		RequestBodyMaxBytes:            64 << 10,
 		RateLimitGeneralPerMinute:      100,
@@ -158,16 +163,12 @@ func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
 		RateLimitMaxKeys:               100,
 		RateLimitIdleTTL:               time.Hour,
 	}
-	audit := newMemoryAuditStore()
-	server := NewServerWithStores(
-		cfg,
-		nil,
-		nil,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		nil,
-		audit,
-	)
+	audit := memory.NewAuditStore()
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Audit:  audit,
+	})
 	handler := server.Handler()
 	for attempt := 0; attempt < eventSubInvalidBurst+1; attempt++ {
 		request := httptest.NewRequest(http.MethodPost, "/v1/eventsub/webhook", strings.NewReader("{}"))
@@ -184,7 +185,10 @@ func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
 			t.Fatalf("rate-limited attempt status=%d body=%s", response.Code, response.Body.String())
 		}
 	}
-	records := audit.List(100)
+	records, err := audit.ListAudit(100)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) == 0 {
 		t.Fatal("expected bounded invalid EventSub audit records")
 	}
@@ -192,5 +196,17 @@ func TestInvalidEventSubSignatureGetsDedicatedRateLimit(t *testing.T) {
 		if record.Action == "eventsub.verify" && len(record.EventID) > 256 {
 			t.Fatalf("oversized EventSub ID reached audit log: %d", len(record.EventID))
 		}
+	}
+}
+
+func TestRateLimiterUsesCanonicalCapacityDefaults(t *testing.T) {
+	for _, limiter := range []*rateLimiter{newRateLimiter(0, 0), newRateLimiter(-1, -time.Second)} {
+		if limiter.maxKeys != config.DefaultRateLimitMaxKeys || limiter.idleTTL != config.DefaultRateLimitIdleTTL {
+			t.Fatalf("unexpected defaults: maxKeys=%d idleTTL=%s", limiter.maxKeys, limiter.idleTTL)
+		}
+	}
+	limiter := newRateLimiter(100, time.Hour)
+	if limiter.maxKeys != 100 || limiter.idleTTL != time.Hour {
+		t.Fatal("explicit limiter configuration was overridden")
 	}
 }

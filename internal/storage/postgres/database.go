@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"crypto/aes"
 	"crypto/cipher"
 	"embed"
 	"errors"
@@ -12,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,7 +42,16 @@ type PostgresStorage struct {
 	aead cipher.AEAD
 }
 
-func OpenPostgresStorage(ctx context.Context, cfg Config) (*PostgresStorage, error) {
+var (
+	_ domain.RegistrationRepository = (*PostgresStorage)(nil)
+	_ domain.AuthRepository         = (*PostgresStorage)(nil)
+	_ domain.DeliveryRepository     = (*PostgresStorage)(nil)
+	_ domain.AuditRepository        = (*PostgresStorage)(nil)
+	_ domain.SettingsSyncRepository = (*PostgresStorage)(nil)
+	_ domain.ReadinessChecker       = (*PostgresStorage)(nil)
+)
+
+func OpenPostgresStorage(ctx context.Context, cfg config.Config) (*PostgresStorage, error) {
 	if strings.TrimSpace(cfg.DatabaseURL) == "" {
 		return nil, errors.New("DATABASE_URL is required")
 	}
@@ -72,7 +83,12 @@ func OpenPostgresStorage(ctx context.Context, cfg Config) (*PostgresStorage, err
 
 	storage := &PostgresStorage{pool: pool}
 	if cfg.AuthEncryptionKey != "" {
-		aead, err := newAuthAEAD(cfg.AuthEncryptionKey)
+		key, err := config.DecodeAuthKey(cfg.AuthEncryptionKey)
+		if err != nil {
+			pool.Close()
+			return nil, err
+		}
+		aead, err := security.NewAESGCM(key)
 		if err != nil {
 			pool.Close()
 			return nil, err
@@ -86,22 +102,6 @@ func OpenPostgresStorage(ctx context.Context, cfg Config) (*PostgresStorage, err
 		}
 	}
 	return storage, nil
-}
-
-func newAuthAEAD(base64Key string) (cipher.AEAD, error) {
-	key, err := DecodeAuthKey(base64Key)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("create auth cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("create auth AEAD: %w", err)
-	}
-	return aead, nil
 }
 
 func (s *PostgresStorage) Close() {
@@ -187,4 +187,13 @@ func normalizeLimit(limit, fallback, maximum int) int {
 		return fallback
 	}
 	return limit
+}
+
+// fmtDatabase annotates a database failure without turning successful
+// operations into errors. Preserve errors.Is/errors.As for callers.
+func fmtDatabase(operation string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", operation, err)
 }
