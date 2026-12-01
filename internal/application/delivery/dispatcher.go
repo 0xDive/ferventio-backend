@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/internal/keylock"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
@@ -21,7 +22,7 @@ type Sender interface {
 
 type RegistrationReader interface {
 	Get(installationID string) (domain.Registration, error)
-	List() ([]domain.Registration, error)
+	domain.RegistrationLister
 }
 
 type Dispatcher struct {
@@ -31,13 +32,7 @@ type Dispatcher struct {
 	sendSocket    func(string, domain.Notification) error
 	audit         func(domain.AuditRecord)
 
-	mu    sync.Mutex
-	locks map[string]*installationLock
-}
-
-type installationLock struct {
-	mu   sync.Mutex
-	refs int
+	locks keylock.Locker
 }
 
 func New(
@@ -53,30 +48,6 @@ func New(
 		sender:        sender,
 		sendSocket:    sendSocket,
 		audit:         audit,
-		locks:         make(map[string]*installationLock),
-	}
-}
-
-// lockInstallation keeps a lock alive while any caller is using or waiting
-// for it; the final release removes idle keys rather than growing forever.
-func (d *Dispatcher) lockInstallation(installationID string) func() {
-	d.mu.Lock()
-	lock := d.locks[installationID]
-	if lock == nil {
-		lock = &installationLock{}
-		d.locks[installationID] = lock
-	}
-	lock.refs++
-	d.mu.Unlock()
-	lock.mu.Lock()
-	return func() {
-		lock.mu.Unlock()
-		d.mu.Lock()
-		lock.refs--
-		if lock.refs == 0 {
-			delete(d.locks, installationID)
-		}
-		d.mu.Unlock()
 	}
 }
 
@@ -151,7 +122,7 @@ func (d *Dispatcher) Resume(installationID, lastEventID string) {
 
 // Flush serializes delivery for one installation without blocking unrelated devices.
 func (d *Dispatcher) Flush(installationID string) {
-	unlock := d.lockInstallation(installationID)
+	unlock := d.locks.Lock(installationID)
 	defer unlock()
 
 	registration, err := d.registrations.Get(installationID)

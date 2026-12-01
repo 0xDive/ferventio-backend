@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
@@ -143,113 +142,6 @@ func verifyEventSubMessage(secret, messageID, rawTimestamp, signature string, bo
 		return errors.New("EventSub signature mismatch")
 	}
 	return nil
-}
-
-func (s *Server) processEventSubNotification(messageID string, envelope domain.EventSubEnvelope) error {
-	var (
-		channelID        string
-		channelTitle     string
-		channelCategory  string
-		saveChannelState bool
-		unlockChannel    func()
-	)
-	if envelope.Subscription.Type == "channel.update" {
-		channelID = envelope.BroadcasterID()
-		channelTitle, channelCategory = envelope.ChannelUpdate()
-		lock := s.channelStateLock(channelID)
-		lock.Lock()
-		unlockChannel = lock.Unlock
-		defer unlockChannel()
-
-		titleChanged, gameChanged, initialized, err := s.deliveries.ChannelStateChanges(
-			channelID,
-			channelTitle,
-			channelCategory,
-		)
-		if err != nil {
-			return fmt.Errorf("inspect channel notification state: %w", err)
-		}
-		if initialized {
-			if err := s.deliveries.SaveChannelState(channelID, channelTitle, channelCategory, time.Now().UTC()); err != nil {
-				return fmt.Errorf("initialize channel notification state: %w", err)
-			}
-			s.auditRecord(domain.AuditRecord{
-				Action:    "eventsub.process",
-				Status:    "state_initialized",
-				EventID:   messageID,
-				ChannelID: channelID,
-				Detail:    envelope.Subscription.Type,
-			})
-			return nil
-		}
-		if !titleChanged && !gameChanged {
-			s.auditRecord(domain.AuditRecord{
-				Action:    "eventsub.process",
-				Status:    "unchanged",
-				EventID:   messageID,
-				ChannelID: channelID,
-				Detail:    envelope.Subscription.Type,
-			})
-			return nil
-		}
-		envelope.Event["_ferventio_title_changed"] = titleChanged
-		envelope.Event["_ferventio_game_changed"] = gameChanged
-		saveChannelState = true
-	}
-
-	matched := 0
-	var deliveryErrors []error
-	registrations, err := s.store.List()
-	if err != nil {
-		return fmt.Errorf("list registrations for EventSub: %w", err)
-	}
-	for _, registration := range registrations {
-		notification, ok := domain.RouteEventSubNotification(
-			messageID,
-			envelope,
-			registration,
-			time.Now().UTC(),
-		)
-		if !ok {
-			continue
-		}
-		matched++
-		if err := s.dispatcher.Enqueue(registration, notification); err != nil {
-			deliveryErrors = append(deliveryErrors, fmt.Errorf("%s: %w", registration.InstallationID, err))
-			s.log.Warn(
-				"EventSub push delivery failed",
-				"event_id", messageID,
-				"installation", registration.InstallationID,
-				"error", err,
-			)
-		}
-	}
-	if len(deliveryErrors) > 0 {
-		s.auditRecord(domain.AuditRecord{
-			Action:  "eventsub.process",
-			Status:  "retry_pending",
-			EventID: messageID,
-			Detail:  fmt.Sprintf("type=%s matched=%d failed=%d", envelope.Subscription.Type, matched, len(deliveryErrors)),
-		})
-		return errors.Join(deliveryErrors...)
-	}
-	if saveChannelState {
-		if err := s.deliveries.SaveChannelState(channelID, channelTitle, channelCategory, time.Now().UTC()); err != nil {
-			return fmt.Errorf("save channel notification state: %w", err)
-		}
-	}
-	s.auditRecord(domain.AuditRecord{
-		Action:  "eventsub.process",
-		Status:  "processed",
-		EventID: messageID,
-		Detail:  fmt.Sprintf("type=%s matched=%d", envelope.Subscription.Type, matched),
-	})
-	return nil
-}
-
-func (s *Server) channelStateLock(channelID string) *sync.Mutex {
-	value, _ := s.channelStateLocks.LoadOrStore(channelID, &sync.Mutex{})
-	return value.(*sync.Mutex)
 }
 
 func boundedEventSubMessageID(value string) string {

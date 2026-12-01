@@ -139,29 +139,6 @@ func TestEnqueueDeduplicatesAndPreservesNotification(t *testing.T) {
 	}
 }
 
-func TestInstallationLocksAreReclaimed(t *testing.T) {
-	dispatcher := New(nil, nil, nil, nil, nil)
-	unlock := dispatcher.lockInstallation("device")
-	other := dispatcher.lockInstallation("other")
-	other()
-	started := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		close(started)
-		release := dispatcher.lockInstallation("device")
-		release()
-		close(done)
-	}()
-	<-started
-	unlock()
-	<-done
-	dispatcher.mu.Lock()
-	defer dispatcher.mu.Unlock()
-	if len(dispatcher.locks) != 0 {
-		t.Fatalf("idle installation locks leaked: %v", dispatcher.locks)
-	}
-}
-
 func TestImmediateSocketAckRemainsTerminal(t *testing.T) {
 	registrations := memory.NewRegistrationStore()
 	registration := domain.Registration{

@@ -312,10 +312,4 @@ func TestEventSubRegistrationReadFailureDoesNotReconcile(t *testing.T) {
 	if len(remoteCalls) != 0 {
 		t.Fatal("reconciler contacted Twitch after registration read failure")
 	}
-
-	envelope := domain.EventSubEnvelope{Event: map[string]any{"broadcaster_user_id": "channel"}}
-	envelope.Subscription.Type = "stream.online"
-	if err := server.processEventSubNotification("event", envelope); !errors.Is(err, cause) {
-		t.Fatalf("EventSub processor lost storage error: %v", err)
-	}
 }

@@ -17,19 +17,21 @@ const modulePath = "github.com/0xDive/ferventio-backend"
 // Package groups are explicit ownership boundaries, including any subpackages.
 // A new group needs an intentional policy change rather than an implicit edge.
 var allowedImports = map[string][]string{
-	"internal/domain":                 {},
-	"internal/config":                 {},
-	"internal/security":               {"internal/domain"},
-	"internal/application":            {"internal/application/delivery", "internal/application/eventinbox", "internal/application/pushsocket", "internal/config", "internal/domain", "internal/security"},
-	"internal/application/delivery":   {"internal/domain", "internal/security"},
-	"internal/application/eventinbox": {"internal/domain"},
-	"internal/application/pushsocket": {"internal/domain", "internal/security"},
-	"internal/push":                   {"internal/config", "internal/domain", "internal/security"},
-	"internal/storage/memory":         {"internal/config", "internal/domain", "internal/security"},
-	"internal/storage/postgres":       {"internal/config", "internal/domain", "internal/security"},
-	"cmd/ferventio-backend":           {"internal/application", "internal/config", "internal/domain", "internal/push", "internal/security", "internal/storage/postgres"},
-	"cmd/ferventio-migrate-json":      {"internal/config", "internal/storage/postgres"},
-	"cmd/vapid":                       {},
+	"internal/domain":                       {},
+	"internal/config":                       {},
+	"internal/security":                     {"internal/domain"},
+	"internal/application":                  {"internal/application/delivery", "internal/application/eventinbox", "internal/application/eventprocessor", "internal/application/pushsocket", "internal/config", "internal/domain", "internal/security"},
+	"internal/application/delivery":         {"internal/application/internal/keylock", "internal/domain", "internal/security"},
+	"internal/application/eventinbox":       {"internal/domain"},
+	"internal/application/eventprocessor":   {"internal/application/internal/keylock", "internal/domain"},
+	"internal/application/internal/keylock": {},
+	"internal/application/pushsocket":       {"internal/domain", "internal/security"},
+	"internal/push":                         {"internal/config", "internal/domain", "internal/security"},
+	"internal/storage/memory":               {"internal/config", "internal/domain", "internal/security"},
+	"internal/storage/postgres":             {"internal/config", "internal/domain", "internal/security"},
+	"cmd/ferventio-backend":                 {"internal/application", "internal/config", "internal/domain", "internal/push", "internal/security", "internal/storage/postgres"},
+	"cmd/ferventio-migrate-json":            {"internal/config", "internal/storage/postgres"},
+	"cmd/vapid":                             {},
 }
 
 func packageGroup(path string) string {
@@ -49,7 +51,7 @@ func importAllowed(source, target string, test bool) bool {
 	if source == target {
 		return true
 	}
-	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/application/eventinbox" || source == "internal/application/delivery" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
+	if test && target == "internal/storage/memory" && (source == "internal/application" || source == "internal/application/eventinbox" || source == "internal/application/delivery" || source == "internal/application/eventprocessor" || source == "internal/storage/postgres" || source == "cmd/ferventio-backend") {
 		return true
 	}
 	for _, allowed := range allowedImports[source] {

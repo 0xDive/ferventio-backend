@@ -10,11 +10,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/application/delivery"
 	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
+	"github.com/0xDive/ferventio-backend/internal/application/eventprocessor"
 	"github.com/0xDive/ferventio-backend/internal/application/pushsocket"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
@@ -34,7 +34,6 @@ type Server struct {
 	eventInbox                  *eventinbox.Inbox
 	eventSubReconcile           chan struct{}
 	eventSub                    *eventSubManager
-	channelStateLocks           sync.Map
 	metadata                    *twitchMetadataClient
 	oauth                       *twitchOAuthClient
 	rateLimiter                 *rateLimiter
@@ -112,7 +111,8 @@ func New(deps Dependencies) *Server {
 	hub := pushsocket.NewHub()
 	server.dispatcher = delivery.New(deps.Registrations, deps.Deliveries, deps.Sender, hub.SendNotification, server.auditRecord)
 	server.socket = pushsocket.New(hub, server.authenticatePushDevice, server.dispatcher, server.auditRecord, logger, writeError)
-	server.eventInbox = eventinbox.New(deps.Deliveries, server.processEventSubNotification, server.auditRecord, logger)
+	processor := eventprocessor.New(deps.Registrations, deps.Deliveries, server.dispatcher.Enqueue, server.auditRecord, logger)
+	server.eventInbox = eventinbox.New(deps.Deliveries, processor.Process, server.auditRecord, logger)
 	return server
 }
 

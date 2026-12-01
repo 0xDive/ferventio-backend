@@ -6,9 +6,14 @@ import (
 	"time"
 )
 
-type RegistrationRepository interface {
-	Upsert(Registration) error
+// RegistrationLister reads a complete snapshot; errors never mean an empty set.
+type RegistrationLister interface {
 	List() ([]Registration, error)
+}
+
+type RegistrationRepository interface {
+	RegistrationLister
+	Upsert(Registration) error
 	Get(installationID string) (Registration, error)
 	Authenticate(installationID, deviceSecret string) (Registration, error)
 	Delete(installationID, deviceSecret string) error
@@ -60,14 +65,20 @@ type NotificationDeliveryRepository interface {
 	Cleanup(now time.Time) error
 }
 
+// ChannelNotificationStateRepository separates observation from commit so an
+// event processor can retain the previous state until durable fanout succeeds.
+type ChannelNotificationStateRepository interface {
+	ChannelStateChanges(channelID, title, categoryName string) (titleChanged, gameChanged, initialized bool, err error)
+	SaveChannelState(channelID, title, categoryName string, now time.Time) error
+}
+
 type DeliveryRepository interface {
 	NotificationDeliveryRepository
 	EventSubInboxRepository
 	HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) bool
 	SeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error)
 	ForgetEventSub(messageID string) error
-	ChannelStateChanges(channelID, title, categoryName string) (titleChanged, gameChanged, initialized bool, err error)
-	SaveChannelState(channelID, title, categoryName string, now time.Time) error
+	ChannelNotificationStateRepository
 	UpdateChannelState(channelID, title, categoryName string, now time.Time) (titleChanged, gameChanged, initialized bool, err error)
 }
 
