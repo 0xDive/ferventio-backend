@@ -223,7 +223,10 @@ func TestRevokeAllMobileSessionsRemovesOnlyAuthenticatedAccount(t *testing.T) {
 	if strings.Join(gotRevoked, ",") != "access-a1,access-a2" {
 		t.Fatalf("unexpected Twitch revoke calls: %v", gotRevoked)
 	}
-	records := auditStore.ListAudit(10)
+	records, err := auditStore.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Action != "auth.sessions.revoke_all" || records[0].InstallationID != installA1 {
 		t.Fatalf("unexpected audit records: %+v", records)
 	}

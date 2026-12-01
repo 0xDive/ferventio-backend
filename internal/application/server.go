@@ -540,7 +540,13 @@ func (s *Server) adminEventSubInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := queryLimit(r, 200, 1_000)
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.eventInbox.List(limit)})
+	records, err := s.eventInbox.List(limit)
+	if err != nil {
+		s.log.Error("list EventSub inbox", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "EventSub inbox is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": records})
 }
 
 func (s *Server) adminRetryEventSubInbox(w http.ResponseWriter, r *http.Request) {
@@ -576,7 +582,13 @@ func (s *Server) adminAuditLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := queryLimit(r, 200, 1_000)
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.audit.ListAudit(limit)})
+	records, err := s.audit.ListAudit(limit)
+	if err != nil {
+		s.log.Error("list audit records", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "audit log is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": records})
 }
 
 func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request) bool {

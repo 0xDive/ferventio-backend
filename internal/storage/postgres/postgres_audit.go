@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"log/slog"
 	"time"
 
 	"github.com/0xDive/ferventio-backend/internal/domain"
@@ -48,7 +47,7 @@ func (s *PostgresStorage) Append(record domain.AuditRecord) error {
 	return commitDatabaseTx(ctx, tx, "audit append")
 }
 
-func (s *PostgresStorage) ListAudit(limit int) []domain.AuditRecord {
+func (s *PostgresStorage) ListAudit(limit int) ([]domain.AuditRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -59,8 +58,7 @@ func (s *PostgresStorage) ListAudit(limit int) []domain.AuditRecord {
 		ORDER BY timestamp DESC, id DESC
 		LIMIT $1`, limit)
 	if err != nil {
-		slog.Error("list audit records", "error", err)
-		return nil
+		return nil, fmtDatabase("list audit records", err)
 	}
 	defer rows.Close()
 	result := make([]domain.AuditRecord, 0, limit)
@@ -71,14 +69,12 @@ func (s *PostgresStorage) ListAudit(limit int) []domain.AuditRecord {
 			&record.InstallationID, &record.UserID, &record.ChannelID,
 			&record.EventID, &record.Detail,
 		); err != nil {
-			slog.Error("scan audit record", "error", err)
-			return nil
+			return nil, fmtDatabase("scan audit record", err)
 		}
 		result = append(result, record)
 	}
 	if err := rows.Err(); err != nil {
-		slog.Error("iterate audit records", "error", err)
-		return nil
+		return nil, fmtDatabase("iterate audit records", err)
 	}
-	return result
+	return result, nil
 }

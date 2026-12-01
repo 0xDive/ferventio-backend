@@ -2,7 +2,10 @@
 
 package postgres
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestSettingsReadErrorsAreNotEmptyResults(t *testing.T) {
 	store := openIntegrationStorage(t, "")
@@ -20,5 +23,23 @@ func TestRegistrationListFailureIsNotAnEmptySnapshot(t *testing.T) {
 	store.Close()
 	if registrations, err := store.List(); err == nil || len(registrations) != 0 {
 		t.Fatalf("closed database list: %+v err=%v", registrations, err)
+	}
+}
+
+func TestInboxAndAuditReadFailuresAreNotEmptyResults(t *testing.T) {
+	store := openIntegrationStorage(t, "")
+	store.Close()
+	now := time.Now().UTC()
+	if records, err := store.PendingEventSub(10, now); err == nil || len(records) != 0 {
+		t.Fatalf("closed database pending inbox: %+v err=%v", records, err)
+	}
+	if records, err := store.ListEventSubInbox(10); err == nil || len(records) != 0 {
+		t.Fatalf("closed database inbox: %+v err=%v", records, err)
+	}
+	if seen, err := store.HasSeenEventSub("event", now, time.Hour); err == nil || seen {
+		t.Fatalf("closed database seen state: seen=%v err=%v", seen, err)
+	}
+	if records, err := store.ListAudit(10); err == nil || len(records) != 0 {
+		t.Fatalf("closed database audit: %+v err=%v", records, err)
 	}
 }

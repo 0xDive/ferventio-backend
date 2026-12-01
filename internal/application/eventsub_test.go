@@ -96,7 +96,10 @@ func TestEventSubWebhookPersistsBeforeAcknowledgement(t *testing.T) {
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("webhook status = %d, body=%s", response.Code, response.Body.String())
 	}
-	items := server.deliveries.ListEventSubInbox(10)
+	items, err := server.deliveries.ListEventSubInbox(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(items) != 1 || items[0].MessageID != messageID {
 		t.Fatalf("durable inbox = %#v", items)
 	}

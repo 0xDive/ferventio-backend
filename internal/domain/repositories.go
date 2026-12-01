@@ -50,8 +50,8 @@ type AuthRepository interface {
 // EventSubInboxRepository is the durable inbox port used by the EventSub worker.
 type EventSubInboxRepository interface {
 	EnqueueEventSub(messageID string, envelope EventSubEnvelope, now time.Time) (EventSubInboxRecord, bool, error)
-	PendingEventSub(limit int, now time.Time) []EventSubInboxRecord
-	ListEventSubInbox(limit int) []EventSubInboxRecord
+	PendingEventSub(limit int, now time.Time) ([]EventSubInboxRecord, error)
+	ListEventSubInbox(limit int) ([]EventSubInboxRecord, error)
 	CompleteEventSub(messageID string, completedAt time.Time) error
 	MarkEventSubFailed(messageID string, failure error, failedAt time.Time) error
 	RetryEventSub(messageID string, now time.Time) error
@@ -81,7 +81,7 @@ type ChannelNotificationStateRepository interface {
 type DeliveryRepository interface {
 	NotificationDeliveryRepository
 	EventSubInboxRepository
-	HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) bool
+	HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error)
 	SeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error)
 	ForgetEventSub(messageID string) error
 	ChannelNotificationStateRepository
@@ -90,7 +90,7 @@ type DeliveryRepository interface {
 
 type AuditRepository interface {
 	Append(AuditRecord) error
-	ListAudit(limit int) []AuditRecord
+	ListAudit(limit int) ([]AuditRecord, error)
 }
 
 type SettingsSyncRepository interface {

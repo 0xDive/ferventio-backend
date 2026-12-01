@@ -47,7 +47,7 @@ func (s *AuditStore) Append(record domain.AuditRecord) error {
 	return nil
 }
 
-func (s *AuditStore) ListAudit(limit int) []domain.AuditRecord {
+func (s *AuditStore) ListAudit(limit int) ([]domain.AuditRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
@@ -55,7 +55,7 @@ func (s *AuditStore) ListAudit(limit int) []domain.AuditRecord {
 	}
 	result := append([]domain.AuditRecord(nil), s.records...)
 	sortAuditRecords(result)
-	return result[:min(limit, len(result))]
+	return result[:min(limit, len(result))], nil
 }
 
 func (s *AuditStore) trimLocked() {

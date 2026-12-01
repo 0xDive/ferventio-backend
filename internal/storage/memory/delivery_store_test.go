@@ -101,26 +101,26 @@ func TestEventSubInboxRetriesAndCompletes(t *testing.T) {
 		t.Fatalf("duplicate inbox created=%v, err=%v", created, err)
 	}
 
-	pending := store.PendingEventSub(10, now)
-	if len(pending) != 1 || pending[0].MessageID != "message-1" {
+	pending, err := store.PendingEventSub(10, now)
+	if err != nil || len(pending) != 1 || pending[0].MessageID != "message-1" {
 		t.Fatalf("pending after enqueue = %#v", pending)
 	}
 	if err := store.MarkEventSubFailed("message-1", errors.New("temporary"), now); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.PendingEventSub(10, now); len(got) != 0 {
+	if got, err := store.PendingEventSub(10, now); err != nil || len(got) != 0 {
 		t.Fatalf("failed item retried too early = %#v", got)
 	}
-	if got := store.PendingEventSub(10, now.Add(2*time.Second)); len(got) != 1 {
+	if got, err := store.PendingEventSub(10, now.Add(2*time.Second)); err != nil || len(got) != 1 {
 		t.Fatalf("failed item did not become available = %#v", got)
 	}
 	if err := store.CompleteEventSub("message-1", now.Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.ListEventSubInbox(10); len(got) != 0 {
+	if got, err := store.ListEventSubInbox(10); err != nil || len(got) != 0 {
 		t.Fatalf("completed inbox still present = %#v", got)
 	}
-	if !store.HasSeenEventSub("message-1", now.Add(3*time.Second), time.Hour) {
+	if seen, err := store.HasSeenEventSub("message-1", now.Add(3*time.Second), time.Hour); err != nil || !seen {
 		t.Fatal("completed message was not marked as seen")
 	}
 }

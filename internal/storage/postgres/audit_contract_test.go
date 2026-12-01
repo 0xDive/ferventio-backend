@@ -54,7 +54,10 @@ func checkAuditContract(t *testing.T, store domain.AuditRepository, prefix strin
 	if err := store.Append(newest); err == nil {
 		t.Fatal("duplicate audit id was accepted")
 	}
-	got := store.ListAudit(2)
+	got, err := store.ListAudit(2)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 || got[0].ID != prefix+"-c" || got[1].ID != prefix+"-b" {
 		t.Fatalf("audit ordering or limit mismatch: %+v", got)
 	}

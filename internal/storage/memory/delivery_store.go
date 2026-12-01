@@ -259,7 +259,7 @@ func (s *DeliveryStore) EnqueueEventSub(
 	return record, true, nil
 }
 
-func (s *DeliveryStore) PendingEventSub(limit int, now time.Time) []domain.EventSubInboxRecord {
+func (s *DeliveryStore) PendingEventSub(limit int, now time.Time) ([]domain.EventSubInboxRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
@@ -281,10 +281,10 @@ func (s *DeliveryStore) PendingEventSub(limit int, now time.Time) []domain.Event
 	if len(result) > limit {
 		result = result[:limit]
 	}
-	return result
+	return result, nil
 }
 
-func (s *DeliveryStore) ListEventSubInbox(limit int) []domain.EventSubInboxRecord {
+func (s *DeliveryStore) ListEventSubInbox(limit int) ([]domain.EventSubInboxRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
@@ -303,7 +303,7 @@ func (s *DeliveryStore) ListEventSubInbox(limit int) []domain.EventSubInboxRecor
 	if len(result) > limit {
 		result = result[:limit]
 	}
-	return result
+	return result, nil
 }
 
 func (s *DeliveryStore) CompleteEventSub(messageID string, completedAt time.Time) error {
@@ -360,12 +360,12 @@ func (s *DeliveryStore) RetryEventSub(messageID string, now time.Time) error {
 	return nil
 }
 
-func (s *DeliveryStore) HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) bool {
+func (s *DeliveryStore) HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cleanupSeenLocked(now, ttl)
 	_, exists := s.state.Seen[messageID]
-	return exists
+	return exists, nil
 }
 
 func (s *DeliveryStore) SeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error) {

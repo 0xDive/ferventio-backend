@@ -15,7 +15,10 @@ func TestAuditStoreBoundsList(t *testing.T) {
 	if err := store.Append(domain.AuditRecord{Action: "two", Timestamp: time.Unix(2, 0).UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	records := store.ListAudit(1)
+	records, err := store.ListAudit(1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Action != "two" {
 		t.Fatalf("audit records = %#v", records)
 	}

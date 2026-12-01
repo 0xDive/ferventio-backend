@@ -149,7 +149,10 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	if pending := deliveryStore.PendingForInstallation(otherInstallation, 10, deliveryCheckAt); len(pending) != 1 {
 		t.Fatalf("other deliveries must remain: %+v", pending)
 	}
-	records := auditStore.ListAudit(10)
+	records, err := auditStore.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Action != "auth.device.revoke" || records[0].InstallationID != targetInstallation {
 		t.Fatalf("unexpected audit records: %+v", records)
 	}

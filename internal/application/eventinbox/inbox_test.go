@@ -26,7 +26,7 @@ func TestAcceptPersistsEvenWhenQueueIsFull(t *testing.T) {
 	if err := inbox.Accept("two", envelope, UserChat); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(inbox.List(10)); got != 2 || len(inbox.queue) != 1 {
+	if got := len(readInbox(t, inbox)); got != 2 || len(inbox.queue) != 1 {
 		t.Fatalf("durable records=%d queued=%d", got, len(inbox.queue))
 	}
 	if _, reserved := inbox.inFlight["two"]; reserved {
@@ -52,7 +52,7 @@ func TestDuplicateIngressCannotBypassBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbox.handle(<-inbox.queue)
-	records := inbox.List(10)
+	records := readInbox(t, inbox)
 	if len(records) != 1 || records[0].AttemptCount != 1 || records[0].LastError != "temporary" {
 		t.Fatalf("failed transition not saved: %+v", records)
 	}
@@ -64,10 +64,10 @@ func TestDuplicateIngressCannotBypassBackoff(t *testing.T) {
 	if err := inbox.Accept("event", envelope, UserChat); err != nil {
 		t.Fatal(err)
 	}
-	if len(inbox.queue) != 0 || len(inbox.List(10)) != 1 {
+	if len(inbox.queue) != 0 || len(readInbox(t, inbox)) != 1 {
 		t.Fatal("duplicate ingress bypassed persisted retry state")
 	}
-	record := inbox.List(10)[0]
+	record := readInbox(t, inbox)[0]
 	if inbox.schedule(record, record.AvailableAt.Add(-time.Millisecond)) {
 		t.Fatal("retry scheduled before available time")
 	}
@@ -113,7 +113,7 @@ func TestReservationSurvivesDurableCompletion(t *testing.T) {
 	}
 	close(store.release)
 	<-done
-	if len(inbox.List(10)) != 0 {
+	if len(readInbox(t, inbox)) != 0 {
 		t.Fatal("completed record remained durable")
 	}
 	if _, reserved := inbox.inFlight[record.MessageID]; reserved {
@@ -128,7 +128,7 @@ func TestProcessorPanicIsPersistedAsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbox.handle(<-inbox.queue)
-	records := inbox.List(10)
+	records := readInbox(t, inbox)
 	if len(records) != 1 || records[0].LastError != "panic: test panic" || records[0].AttemptCount != 1 {
 		t.Fatalf("panic transition not persisted: %+v", records)
 	}
@@ -172,5 +172,53 @@ func TestAcceptDoesNotScheduleWhenPersistenceFails(t *testing.T) {
 	}
 	if len(inbox.queue) != 0 || len(inbox.inFlight) != 0 {
 		t.Fatal("unpersisted event was scheduled")
+	}
+}
+
+func readInbox(t *testing.T, inbox *Inbox) []domain.EventSubInboxRecord {
+	t.Helper()
+	records, err := inbox.List(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return records
+}
+
+type failingPendingStore struct {
+	domain.EventSubInboxRepository
+	err error
+}
+
+func (s *failingPendingStore) PendingEventSub(limit int, now time.Time) ([]domain.EventSubInboxRecord, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.EventSubInboxRepository.PendingEventSub(limit, now)
+}
+
+func TestDurableRetrySurvivesSchedulingReadFailure(t *testing.T) {
+	store := &failingPendingStore{EventSubInboxRepository: memory.NewDeliveryStore()}
+	inbox := testInbox(store, func(string, domain.EventSubEnvelope) error { return errors.New("temporary") })
+	if err := inbox.Accept("event", domain.EventSubEnvelope{}, Webhook); err != nil {
+		t.Fatal(err)
+	}
+	inbox.handle(<-inbox.queue)
+	store.err = errors.New("read unavailable")
+	if err := inbox.Retry("event"); err != nil {
+		t.Fatalf("durable reset was reported as failed: %v", err)
+	}
+	inbox.drain()
+	if len(inbox.queue) != 0 {
+		t.Fatal("failed scan scheduled a record")
+	}
+	store.err = nil
+	inbox.drain()
+	select {
+	case record := <-inbox.queue:
+		if record.MessageID != "event" || record.AttemptCount != 0 {
+			t.Fatalf("recovered retry: %+v", record)
+		}
+	default:
+		t.Fatal("successful scan did not recover durable retry")
 	}
 }

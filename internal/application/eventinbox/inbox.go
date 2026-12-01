@@ -88,7 +88,7 @@ func (i *Inbox) Accept(messageID string, envelope domain.EventSubEnvelope, sourc
 	return nil
 }
 
-func (i *Inbox) List(limit int) []domain.EventSubInboxRecord {
+func (i *Inbox) List(limit int) ([]domain.EventSubInboxRecord, error) {
 	return i.store.ListEventSubInbox(limit)
 }
 
@@ -100,7 +100,13 @@ func (i *Inbox) Retry(messageID string) error {
 	}
 	i.audit(domain.AuditRecord{Action: "eventsub.retry", Status: "queued", EventID: messageID})
 	now := time.Now().UTC()
-	for _, record := range i.store.PendingEventSub(1_000, now) {
+	records, err := i.store.PendingEventSub(1_000, now)
+	if err != nil {
+		// The reset is durable; the next successful drainer scan will recover it.
+		i.log.Warn("EventSub retry scheduling deferred", "event_id", messageID, "error", err)
+		return nil
+	}
+	for _, record := range records {
 		if record.MessageID == messageID {
 			i.schedule(record, now)
 			break
@@ -148,7 +154,12 @@ func (i *Inbox) runDrainer(ctx context.Context) {
 
 func (i *Inbox) drain() {
 	now := time.Now().UTC()
-	for _, record := range i.store.PendingEventSub(drainLimit, now) {
+	records, err := i.store.PendingEventSub(drainLimit, now)
+	if err != nil {
+		i.log.Warn("load pending EventSub inbox", "error", err)
+		return
+	}
+	for _, record := range records {
 		i.schedule(record, now)
 	}
 }

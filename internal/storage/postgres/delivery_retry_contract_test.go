@@ -141,7 +141,11 @@ func checkEventSubRetryContract(t *testing.T, store domain.DeliveryRepository) {
 	}
 	load := func() domain.EventSubInboxRecord {
 		t.Helper()
-		for _, item := range store.ListEventSubInbox(1000) {
+		items, err := store.ListEventSubInbox(1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
 			if item.MessageID == id {
 				return item
 			}

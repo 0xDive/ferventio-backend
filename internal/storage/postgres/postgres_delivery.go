@@ -327,15 +327,15 @@ func (s *PostgresStorage) EnqueueEventSub(messageID string, envelope domain.Even
 	return record, true, nil
 }
 
-func (s *PostgresStorage) PendingEventSub(limit int, now time.Time) []domain.EventSubInboxRecord {
+func (s *PostgresStorage) PendingEventSub(limit int, now time.Time) ([]domain.EventSubInboxRecord, error) {
 	return s.listEventSubInbox(`status = 'pending' AND available_at <= $1 AND expires_at > $1`, now, limit, true)
 }
 
-func (s *PostgresStorage) ListEventSubInbox(limit int) []domain.EventSubInboxRecord {
+func (s *PostgresStorage) ListEventSubInbox(limit int) ([]domain.EventSubInboxRecord, error) {
 	return s.listEventSubInbox("TRUE", time.Time{}, limit, false)
 }
 
-func (s *PostgresStorage) listEventSubInbox(where string, now time.Time, limit int, ascending bool) []domain.EventSubInboxRecord {
+func (s *PostgresStorage) listEventSubInbox(where string, now time.Time, limit int, ascending bool) ([]domain.EventSubInboxRecord, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	limit = normalizeLimit(limit, 200, 1_000)
@@ -355,24 +355,21 @@ func (s *PostgresStorage) listEventSubInbox(where string, now time.Time, limit i
 		args...,
 	)
 	if err != nil {
-		slog.Error("list EventSub inbox", "error", err)
-		return nil
+		return nil, fmtDatabase("list EventSub inbox", err)
 	}
 	defer rows.Close()
 	result := make([]domain.EventSubInboxRecord, 0, limit)
 	for rows.Next() {
 		record, err := scanEventSubInbox(rows)
 		if err != nil {
-			slog.Error("scan EventSub inbox", "error", err)
-			return nil
+			return nil, fmtDatabase("scan EventSub inbox", err)
 		}
 		result = append(result, record)
 	}
 	if err := rows.Err(); err != nil {
-		slog.Error("iterate EventSub inbox", "error", err)
-		return nil
+		return nil, fmtDatabase("iterate EventSub inbox", err)
 	}
-	return result
+	return result, nil
 }
 
 func (s *PostgresStorage) CompleteEventSub(messageID string, completedAt time.Time) error {
@@ -448,19 +445,17 @@ func (s *PostgresStorage) RetryEventSub(messageID string, now time.Time) error {
 	return nil
 }
 
-func (s *PostgresStorage) HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) bool {
+func (s *PostgresStorage) HasSeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error) {
 	ctx, cancel := databaseTimeoutContext()
 	defer cancel()
 	if _, err := s.pool.Exec(ctx, "DELETE FROM eventsub_seen WHERE seen_at < $1", now.Add(-ttl)); err != nil {
-		slog.Error("clean EventSub seen records", "error", err)
-		return false
+		return false, fmtDatabase("clean EventSub seen records", err)
 	}
 	var seen bool
 	if err := s.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM eventsub_seen WHERE message_id = $1)", messageID).Scan(&seen); err != nil {
-		slog.Error("check EventSub seen record", "error", err)
-		return false
+		return false, fmtDatabase("check EventSub seen record", err)
 	}
-	return seen
+	return seen, nil
 }
 
 func (s *PostgresStorage) SeenEventSub(messageID string, now time.Time, ttl time.Duration) (bool, error) {

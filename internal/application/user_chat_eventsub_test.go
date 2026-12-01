@@ -107,7 +107,10 @@ func TestEnqueueUserChatEventDeduplicatesAcrossUserSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items := deliveries.ListEventSubInbox(10)
+	items, err := deliveries.ListEventSubInbox(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(items) != 1 {
 		t.Fatalf("inbox length = %d, want 1", len(items))
 	}
