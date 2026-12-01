@@ -17,7 +17,7 @@ func testInbox(store domain.EventSubInboxRepository, process func(string, domain
 
 func TestAcceptPersistsEvenWhenQueueIsFull(t *testing.T) {
 	store := memory.NewDeliveryStore()
-	inbox := testInbox(store, nil)
+	inbox := testInbox(store, func(string, domain.EventSubEnvelope) error { return nil })
 	inbox.queue = make(chan domain.EventSubInboxRecord, 1)
 	envelope := domain.EventSubEnvelope{}
 	if err := inbox.Accept("one", envelope, Webhook); err != nil {
@@ -31,6 +31,16 @@ func TestAcceptPersistsEvenWhenQueueIsFull(t *testing.T) {
 	}
 	if _, reserved := inbox.inFlight["two"]; reserved {
 		t.Fatal("queue-full record leaked a reservation")
+	}
+	inbox.handle(<-inbox.queue)
+	inbox.drain()
+	select {
+	case record := <-inbox.queue:
+		if record.MessageID != "two" {
+			t.Fatalf("drainer scheduled %q instead of the waiting record", record.MessageID)
+		}
+	default:
+		t.Fatal("durable waiting record was not recovered by the drainer")
 	}
 }
 
@@ -46,7 +56,18 @@ func TestDuplicateIngressCannotBypassBackoff(t *testing.T) {
 	if len(records) != 1 || records[0].AttemptCount != 1 || records[0].LastError != "temporary" {
 		t.Fatalf("failed transition not saved: %+v", records)
 	}
-	record := records[0]
+	// Use a future failure time so the cross-transport duplicate cannot become
+	// eligible merely because the test runner was slow.
+	if err := store.MarkEventSubFailed("event", errors.New("temporary"), time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.Accept("event", envelope, UserChat); err != nil {
+		t.Fatal(err)
+	}
+	if len(inbox.queue) != 0 || len(inbox.List(10)) != 1 {
+		t.Fatal("duplicate ingress bypassed persisted retry state")
+	}
+	record := inbox.List(10)[0]
 	if inbox.schedule(record, record.AvailableAt.Add(-time.Millisecond)) {
 		t.Fatal("retry scheduled before available time")
 	}
@@ -130,5 +151,26 @@ func TestManualRetryResetsAndSchedules(t *testing.T) {
 		}
 	default:
 		t.Fatal("manual retry was not scheduled")
+	}
+}
+
+type failingEnqueueStore struct {
+	domain.EventSubInboxRepository
+	err error
+}
+
+func (s failingEnqueueStore) EnqueueEventSub(string, domain.EventSubEnvelope, time.Time) (domain.EventSubInboxRecord, bool, error) {
+	return domain.EventSubInboxRecord{}, false, s.err
+}
+
+func TestAcceptDoesNotScheduleWhenPersistenceFails(t *testing.T) {
+	cause := errors.New("inbox unavailable")
+	store := failingEnqueueStore{EventSubInboxRepository: memory.NewDeliveryStore(), err: cause}
+	inbox := testInbox(store, nil)
+	if err := inbox.Accept("event", domain.EventSubEnvelope{}, Webhook); !errors.Is(err, cause) {
+		t.Fatalf("persistence error lost: %v", err)
+	}
+	if len(inbox.queue) != 0 || len(inbox.inFlight) != 0 {
+		t.Fatal("unpersisted event was scheduled")
 	}
 }
