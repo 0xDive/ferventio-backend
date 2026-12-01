@@ -137,7 +137,7 @@ func (m *userChatEventSubManager) reconcile(ctx context.Context, registrations [
 		return 0, m.stopAll()
 	}
 
-	desired := assignUserChatChannels(registrations, false)
+	desired := assignUserChatChannels(registrations)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -183,7 +183,7 @@ func (m *userChatEventSubManager) stopAll() int {
 	return stopped
 }
 
-func assignUserChatChannels(registrations []domain.Registration, _ bool) map[string][]string {
+func assignUserChatChannels(registrations []domain.Registration) map[string][]string {
 	watchers := map[string]map[string]struct{}{}
 
 	for _, registration := range registrations {
@@ -194,7 +194,7 @@ func assignUserChatChannels(registrations []domain.Registration, _ bool) map[str
 		for _, rawChannelID := range registration.ChannelIDs {
 			channelID := strings.TrimSpace(rawChannelID)
 			if channelID == "" ||
-				!anyRuleForChannel(registration, channelID, "mention", "reply", "highlight", "selected_user") {
+				!registration.AnyConfiguredNotificationRule(channelID, "mention", "reply", "highlight", "selected_user") {
 				continue
 			}
 			if watchers[channelID] == nil {
@@ -514,13 +514,19 @@ func (m *userChatEventSubManager) createChatSubscription(
 func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
 	envelope := domain.EventSubEnvelope{}
 	envelope.Subscription.ID = message.Payload.Subscription.ID
-	envelope.Subscription.Type = firstNonBlank(message.Payload.Subscription.Type, message.Metadata.SubscriptionType)
-	envelope.Subscription.Version = firstNonBlank(message.Payload.Subscription.Version, message.Metadata.SubscriptionVersion)
+	envelope.Subscription.Type = strings.TrimSpace(message.Payload.Subscription.Type)
+	if envelope.Subscription.Type == "" {
+		envelope.Subscription.Type = strings.TrimSpace(message.Metadata.SubscriptionType)
+	}
+	envelope.Subscription.Version = strings.TrimSpace(message.Payload.Subscription.Version)
+	if envelope.Subscription.Version == "" {
+		envelope.Subscription.Version = strings.TrimSpace(message.Metadata.SubscriptionVersion)
+	}
 	envelope.Subscription.Status = message.Payload.Subscription.Status
 	envelope.Subscription.Condition = message.Payload.Subscription.Condition
 	envelope.Event = message.Payload.Event
 
-	messageID := strings.TrimSpace(stringValue(envelope.Event, "message_id"))
+	messageID := envelope.ChatMessageID()
 	if messageID != "" {
 		messageID = "chat:" + messageID
 	} else {
@@ -540,7 +546,7 @@ func (s *Server) enqueueUserChatEvent(message userChatWebSocketMessage) error {
 			Action:    "eventsub.websocket.enqueue",
 			Status:    "persisted",
 			EventID:   messageID,
-			ChannelID: stringValue(envelope.Event, "broadcaster_user_id"),
+			ChannelID: envelope.BroadcasterID(),
 			Detail:    envelope.Subscription.Type,
 		})
 	}

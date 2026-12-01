@@ -31,7 +31,7 @@ func TestAssignUserChatChannelsKeepsModeratedChannelsOnUserTransport(t *testing.
 		},
 	}
 
-	assigned := assignUserChatChannels(registrations, true)
+	assigned := assignUserChatChannels(registrations)
 	want := map[string][]string{
 		"user-a": {"channel-1", "channel-2"},
 		"user-b": {"channel-3"},
@@ -49,7 +49,7 @@ func TestAssignUserChatChannelsKeepsViewerChannelsWithoutWebhook(t *testing.T) {
 			NotificationRules: []string{"highlight"},
 		},
 	}
-	assigned := assignUserChatChannels(registrations, false)
+	assigned := assignUserChatChannels(registrations)
 	want := map[string][]string{"viewer": {"channel-1", "channel-2"}}
 	if !reflect.DeepEqual(assigned, want) {
 		t.Fatalf("assigned = %#v, want %#v", assigned, want)
@@ -72,7 +72,7 @@ func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
 		},
 	}
 
-	assigned := assignUserChatChannels(registrations, true)
+	assigned := assignUserChatChannels(registrations)
 	want := map[string][]string{"viewer": {"channel-1"}}
 	if !reflect.DeepEqual(assigned, want) {
 		t.Fatalf("assigned = %#v, want %#v", assigned, want)

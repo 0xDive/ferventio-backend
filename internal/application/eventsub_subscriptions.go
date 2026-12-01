@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -143,42 +144,42 @@ func desiredEventSubSubscriptions(cfg config.Config, registrations []domain.Regi
 			if broadcasterID = strings.TrimSpace(broadcasterID); broadcasterID == "" {
 				continue
 			}
-			isModerator := containsString(registration.ModeratorChannelIDs, broadcasterID)
+			isModerator := slices.Contains(registration.ModeratorChannelIDs, broadcasterID)
 			isBroadcaster := registration.UserID != "" && registration.UserID == broadcasterID
 			// channel.chat.message intentionally stays on the per-user WebSocket transport.
 			// Creating it with an app access token would require bot identity scopes.
-			if registration.UserID != "" && isModerator && ruleConfiguredForChannel(registration, "automod_hold", broadcasterID) {
+			if registration.UserID != "" && isModerator && registration.ConfiguredNotificationRule("automod_hold", broadcasterID) {
 				appendSpec("automod.message.hold", "2", map[string]string{
 					"broadcaster_user_id": broadcasterID,
 					"moderator_user_id":   registration.UserID,
 				})
 			}
-			if registration.UserID != "" && isModerator && ruleConfiguredForChannel(registration, "moderation_action", broadcasterID) {
+			if registration.UserID != "" && isModerator && registration.ConfiguredNotificationRule("moderation_action", broadcasterID) {
 				appendSpec("channel.moderate", "2", map[string]string{
 					"broadcaster_user_id": broadcasterID,
 					"moderator_user_id":   registration.UserID,
 				})
 			}
-			if isModerator && anyRuleForChannel(registration, broadcasterID, "ban", "timeout") {
+			if isModerator && registration.AnyConfiguredNotificationRule(broadcasterID, "ban", "timeout") {
 				appendSpec("channel.ban", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if ruleConfiguredForChannel(registration, "stream_online", broadcasterID) {
+			if registration.ConfiguredNotificationRule("stream_online", broadcasterID) {
 				appendSpec("stream.online", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if anyRuleForChannel(registration, broadcasterID, "title_change", "game_change") {
+			if registration.AnyConfiguredNotificationRule(broadcasterID, "title_change", "game_change") {
 				appendSpec("channel.update", "2", map[string]string{"broadcaster_user_id": broadcasterID})
 			}
-			if ruleConfiguredForChannel(registration, "raid", broadcasterID) {
+			if registration.ConfiguredNotificationRule("raid", broadcasterID) {
 				appendSpec("channel.raid", "1", map[string]string{"to_broadcaster_user_id": broadcasterID})
 			}
-			if isBroadcaster && ruleConfiguredForChannel(registration, "reward", broadcasterID) {
+			if isBroadcaster && registration.ConfiguredNotificationRule("reward", broadcasterID) {
 				appendSpec(
 					"channel.channel_points_custom_reward_redemption.add",
 					"1",
 					map[string]string{"broadcaster_user_id": broadcasterID},
 				)
 			}
-			if isBroadcaster && ruleConfiguredForChannel(registration, "subscription", broadcasterID) {
+			if isBroadcaster && registration.ConfiguredNotificationRule("subscription", broadcasterID) {
 				appendSpec("channel.subscribe", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 				appendSpec("channel.subscription.message", "1", map[string]string{"broadcaster_user_id": broadcasterID})
 				appendSpec("channel.subscription.gift", "1", map[string]string{"broadcaster_user_id": broadcasterID})
@@ -194,24 +195,6 @@ func desiredEventSubSubscriptions(cfg config.Config, registrations []domain.Regi
 			eventSubSpecKey(result[j].Type, result[j].Version, result[j].Condition)
 	})
 	return result
-}
-
-func anyRule(registration domain.Registration, rules ...string) bool {
-	for _, rule := range rules {
-		if ruleEnabled(registration, rule) {
-			return true
-		}
-	}
-	return false
-}
-
-func anyRuleForChannel(registration domain.Registration, channelID string, rules ...string) bool {
-	for _, rule := range rules {
-		if ruleConfiguredForChannel(registration, rule, channelID) {
-			return true
-		}
-	}
-	return false
 }
 
 func eventSubSpecKey(eventType, version string, condition map[string]string) string {

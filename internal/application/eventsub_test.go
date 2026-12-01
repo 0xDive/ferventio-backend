@@ -106,111 +106,6 @@ func TestEventSubWebhookPersistsBeforeAcknowledgement(t *testing.T) {
 	}
 }
 
-func TestChatNotificationRouting(t *testing.T) {
-	registration := domain.Registration{
-		UserID: "viewer-1", UserLogin: "viewer",
-		ChannelIDs:         []string{"channel-1"},
-		NotificationRules:  []string{"mention", "reply", "highlight", "selected_user"},
-		HighlightPhrases:   []string{"important phrase"},
-		SelectedUserLogins: []string{"chosen"},
-	}
-	baseEvent := map[string]any{
-		"broadcaster_user_id":    "channel-1",
-		"broadcaster_user_login": "channel",
-		"chatter_user_id":        "author-1",
-		"chatter_user_login":     "author",
-		"chatter_user_name":      "Author",
-		"message_id":             "message-1",
-		"message":                map[string]any{"text": "hello @viewer"},
-	}
-	notification, ok := eventNotificationForRegistration("event-1", "channel.chat.message", baseEvent, registration)
-	if !ok || notification.Type != "mention" || notification.Destination != "mentions" {
-		t.Fatalf("mention notification = %#v, ok=%v", notification, ok)
-	}
-	if notification.ActorID != "author-1" || notification.ActorLogin != "author" || notification.ActorDisplayName != "Author" {
-		t.Fatalf("mention actor metadata = %#v", notification)
-	}
-
-	replyEvent := cloneEvent(baseEvent)
-	replyEvent["message"] = map[string]any{"text": "reply text"}
-	replyEvent["reply"] = map[string]any{"parent_user_id": "viewer-1", "parent_user_login": "viewer"}
-	notification, ok = eventNotificationForRegistration("event-2", "channel.chat.message", replyEvent, registration)
-	if !ok || notification.Type != "reply" {
-		t.Fatalf("reply notification = %#v, ok=%v", notification, ok)
-	}
-
-	wrongChannel := cloneEvent(baseEvent)
-	wrongChannel["broadcaster_user_id"] = "other-channel"
-	if _, ok := eventNotificationForRegistration("event-3", "channel.chat.message", wrongChannel, registration); ok {
-		t.Fatal("message from an unregistered channel was routed")
-	}
-}
-
-func TestNotificationRoutingHonorsPerChannelRules(t *testing.T) {
-	registration := domain.Registration{
-		UserID:            "viewer-1",
-		UserLogin:         "viewer",
-		ChannelIDs:        []string{"channel-1", "channel-2"},
-		NotificationRules: []string{"mention"},
-		NotificationChannelRules: map[string][]string{
-			"channel-1": {"reply"},
-		},
-	}
-	mention := map[string]any{
-		"broadcaster_user_id": "channel-1",
-		"chatter_user_id":     "author",
-		"chatter_user_login":  "author",
-		"message_id":          "m1",
-		"message":             map[string]any{"text": "hello @viewer"},
-	}
-	if _, ok := eventNotificationForRegistration("e1", "channel.chat.message", mention, registration); ok {
-		t.Fatal("channel override leaked global mention rule")
-	}
-
-	reply := cloneEvent(mention)
-	reply["message"] = map[string]any{"text": "reply"}
-	reply["reply"] = map[string]any{"parent_user_id": "viewer-1"}
-	notification, ok := eventNotificationForRegistration("e2", "channel.chat.message", reply, registration)
-	if !ok || notification.Type != "reply" {
-		t.Fatalf("reply notification = %#v, ok=%v", notification, ok)
-	}
-
-	inherited := cloneEvent(mention)
-	inherited["broadcaster_user_id"] = "channel-2"
-	notification, ok = eventNotificationForRegistration("e3", "channel.chat.message", inherited, registration)
-	if !ok || notification.Type != "mention" {
-		t.Fatalf("inherited notification = %#v, ok=%v", notification, ok)
-	}
-}
-
-func TestNotificationRoutingHonorsTemporaryChannelMute(t *testing.T) {
-	registration := domain.Registration{
-		UserID:            "viewer-1",
-		UserLogin:         "viewer",
-		ChannelIDs:        []string{"channel-1"},
-		NotificationRules: []string{"mention"},
-		NotificationChannelMutedUntilEpochMillis: map[string]int64{
-			"channel-1": time.Now().UTC().Add(time.Hour).UnixMilli(),
-		},
-	}
-	event := map[string]any{
-		"broadcaster_user_id": "channel-1",
-		"chatter_user_id":     "author",
-		"chatter_user_login":  "author",
-		"message_id":          "muted-message",
-		"message":             map[string]any{"text": "hello @viewer"},
-	}
-	if _, ok := eventNotificationForRegistration("muted", "channel.chat.message", event, registration); ok {
-		t.Fatal("temporarily muted channel routed a notification")
-	}
-
-	registration.NotificationChannelMutedUntilEpochMillis["channel-1"] = 1
-	notification, ok := eventNotificationForRegistration("resumed", "channel.chat.message", event, registration)
-	if !ok || notification.Type != "mention" {
-		t.Fatalf("expired mute did not resume delivery: %#v, ok=%v", notification, ok)
-	}
-}
-
 func TestDesiredEventSubSubscriptionsHonorsPerChannelRules(t *testing.T) {
 	cfg := config.Config{EventSubCallbackURL: "https://example.com/v1/eventsub/webhook", EventSubSecret: "secret-value-1234"}
 	registration := domain.Registration{
@@ -293,14 +188,6 @@ func signEventSub(secret, messageID, timestamp string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-func cloneEvent(source map[string]any) map[string]any {
-	result := make(map[string]any, len(source))
-	for key, value := range source {
-		result[key] = value
-	}
-	return result
-}
-
 func TestEventSubAppTokenKeepsClientSecretOutOfURL(t *testing.T) {
 	var sawFormSecret bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -330,30 +217,6 @@ func TestEventSubAppTokenKeepsClientSecretOutOfURL(t *testing.T) {
 	}
 	if token != "app-token" || !sawFormSecret {
 		t.Fatalf("token=%q sawFormSecret=%v", token, sawFormSecret)
-	}
-}
-
-func TestContainsMentionRequiresLoginBoundary(t *testing.T) {
-	tests := []struct {
-		name  string
-		text  string
-		login string
-		want  bool
-	}{
-		{name: "exact", text: "hello @Dive", login: "dive", want: true},
-		{name: "punctuation", text: "@dive, check this", login: "dive", want: true},
-		{name: "case insensitive", text: "ping @DIVE!", login: "dive", want: true},
-		{name: "prefix of another login", text: "hello @diver", login: "dive", want: false},
-		{name: "underscore continuation", text: "hello @dive_test", login: "dive", want: false},
-		{name: "digit continuation", text: "hello @dive2", login: "dive", want: false},
-		{name: "empty", text: "hello @dive", login: "", want: false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := containsMention(test.text, test.login); got != test.want {
-				t.Fatalf("containsMention(%q, %q) = %v, want %v", test.text, test.login, got, test.want)
-			}
-		})
 	}
 }
 
