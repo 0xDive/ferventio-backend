@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/twitchoauth"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
@@ -287,8 +288,8 @@ func TestRevokeAccessTokenUsesFormEncodedBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := newTwitchOAuthClient(cfg, store)
-	if err := client.revokeAccessToken(context.Background(), domain.AuthCredential{ID: "credential", AccessToken: "token+/="}); err != nil {
+	client := twitchoauth.New(cfg, store)
+	if err := client.RevokeAccessToken(context.Background(), domain.AuthCredential{ID: "credential", AccessToken: "token+/="}); err != nil {
 		t.Fatal(err)
 	}
 	if form.Get("client_id") != "server-client" || form.Get("token") != "token+/=" {

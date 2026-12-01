@@ -117,7 +117,7 @@ func (s *Server) RunUserChatEventSub(ctx context.Context) {
 	if !ok || s.oauth == nil {
 		return
 	}
-	manager := newUserChatEventSubManager(s.cfg, provider, s.oauth.lease, s.eventInbox, s.log)
+	manager := newUserChatEventSubManager(s.cfg, provider, s.oauth.Lease, s.eventInbox, s.log)
 	if !manager.enabled() {
 		return
 	}

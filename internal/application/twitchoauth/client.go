@@ -1,4 +1,5 @@
-package application
+// Package twitchoauth owns Twitch token exchange, lease, validation, rotation and moderation lookup.
+package twitchoauth
 
 import (
 	"context"
@@ -19,10 +20,7 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
-var (
-	errOAuthDisabled = errors.New("Twitch OAuth broker is not configured")
-	errOAuthRevoked  = errors.New("Twitch authorization is no longer valid")
-)
+var ErrRevoked = errors.New("Twitch authorization is no longer valid")
 
 type twitchTokenResponse struct {
 	AccessToken  string   `json:"access_token"`
@@ -45,20 +43,20 @@ type moderatedChannelCacheEntry struct {
 	ExpiresAt time.Time
 }
 
-type twitchOAuthClient struct {
+type Client struct {
 	cfg            config.Config
-	store          domain.AuthRepository
+	store          domain.CredentialRefreshRepository
 	http           *http.Client
 	locks          [64]sync.Mutex
 	moderatedMu    sync.Mutex
 	moderatedCache map[string]moderatedChannelCacheEntry
 }
 
-func newTwitchOAuthClient(cfg config.Config, store domain.AuthRepository) *twitchOAuthClient {
+func New(cfg config.Config, store domain.CredentialRefreshRepository) *Client {
 	if store == nil || !cfg.AuthEnabled() {
 		return nil
 	}
-	return &twitchOAuthClient{
+	return &Client{
 		cfg:            cfg,
 		store:          store,
 		moderatedCache: map[string]moderatedChannelCacheEntry{},
@@ -68,7 +66,7 @@ func newTwitchOAuthClient(cfg config.Config, store domain.AuthRepository) *twitc
 	}
 }
 
-func (c *twitchOAuthClient) authorizationURL(state string) string {
+func (c *Client) AuthorizationURL(state string) string {
 	values := url.Values{}
 	values.Set("response_type", "code")
 	values.Set("client_id", c.cfg.TwitchClientID)
@@ -78,7 +76,7 @@ func (c *twitchOAuthClient) authorizationURL(state string) string {
 	return strings.TrimSuffix(c.cfg.TwitchIDBaseURL, "/") + "/oauth2/authorize?" + values.Encode()
 }
 
-func (c *twitchOAuthClient) exchangeCode(ctx context.Context, code string) (domain.AuthCredential, error) {
+func (c *Client) ExchangeCode(ctx context.Context, code string) (domain.AuthCredential, error) {
 	values := url.Values{}
 	values.Set("client_id", c.cfg.TwitchClientID)
 	values.Set("client_secret", c.cfg.TwitchClientSecret)
@@ -118,7 +116,7 @@ func (c *twitchOAuthClient) exchangeCode(ctx context.Context, code string) (doma
 	}, nil
 }
 
-func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forceRefresh bool) (domain.AuthCredential, error) {
+func (c *Client) Lease(ctx context.Context, credentialID string, forceRefresh bool) (domain.AuthCredential, error) {
 	lock := c.lockForCredential(credentialID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -136,17 +134,17 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 	if !refreshNeeded && now.Sub(credential.LastValidatedAt) >= 55*time.Minute {
 		validation, validateErr := c.validate(ctx, credential.AccessToken)
 		if validateErr != nil {
-			if errors.Is(validateErr, errOAuthRevoked) {
+			if errors.Is(validateErr, ErrRevoked) {
 				refreshNeeded = true
 			} else {
 				return domain.AuthCredential{}, validateErr
 			}
 		} else {
 			if validation.ClientID != c.cfg.TwitchClientID || validation.UserID != credential.UserID {
-				return domain.AuthCredential{}, errOAuthRevoked
+				return domain.AuthCredential{}, ErrRevoked
 			}
 			if err := ensureScopes(validation.Scopes, c.cfg.AuthScopes); err != nil {
-				return domain.AuthCredential{}, errOAuthRevoked
+				return domain.AuthCredential{}, ErrRevoked
 			}
 			credential.Login = validation.Login
 			credential.Scopes = normalizedScopes(validation.Scopes)
@@ -168,10 +166,10 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 			return domain.AuthCredential{}, validateErr
 		}
 		if validation.ClientID != c.cfg.TwitchClientID || validation.UserID != credential.UserID {
-			return domain.AuthCredential{}, errOAuthRevoked
+			return domain.AuthCredential{}, ErrRevoked
 		}
 		if err := ensureScopes(validation.Scopes, c.cfg.AuthScopes); err != nil {
-			return domain.AuthCredential{}, errOAuthRevoked
+			return domain.AuthCredential{}, ErrRevoked
 		}
 		credential.AccessToken = refreshed.AccessToken
 		credential.RefreshToken = refreshed.RefreshToken
@@ -187,12 +185,12 @@ func (c *twitchOAuthClient) lease(ctx context.Context, credentialID string, forc
 	return credential, nil
 }
 
-func (c *twitchOAuthClient) lockForCredential(credentialID string) *sync.Mutex {
+func (c *Client) lockForCredential(credentialID string) *sync.Mutex {
 	sum := sha256.Sum256([]byte(credentialID))
 	return &c.locks[int(sum[0])%len(c.locks)]
 }
 
-func (c *twitchOAuthClient) refresh(ctx context.Context, refreshToken string) (twitchTokenResponse, error) {
+func (c *Client) refresh(ctx context.Context, refreshToken string) (twitchTokenResponse, error) {
 	values := url.Values{}
 	values.Set("client_id", c.cfg.TwitchClientID)
 	values.Set("client_secret", c.cfg.TwitchClientSecret)
@@ -201,7 +199,7 @@ func (c *twitchOAuthClient) refresh(ctx context.Context, refreshToken string) (t
 	return c.requestToken(ctx, values)
 }
 
-func (c *twitchOAuthClient) requestToken(ctx context.Context, values url.Values) (twitchTokenResponse, error) {
+func (c *Client) requestToken(ctx context.Context, values url.Values) (twitchTokenResponse, error) {
 	endpoint := strings.TrimSuffix(c.cfg.TwitchIDBaseURL, "/") + "/oauth2/token"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(values.Encode()))
 	if err != nil {
@@ -220,7 +218,7 @@ func (c *twitchOAuthClient) requestToken(ctx context.Context, values url.Values)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
-			return twitchTokenResponse{}, errOAuthRevoked
+			return twitchTokenResponse{}, ErrRevoked
 		}
 		return twitchTokenResponse{}, fmt.Errorf("Twitch token HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
@@ -234,10 +232,10 @@ func (c *twitchOAuthClient) requestToken(ctx context.Context, values url.Values)
 	return token, nil
 }
 
-// revokeAccessToken asks Twitch to invalidate the current access token for a stored
+// RevokeAccessToken asks Twitch to invalidate the current access token for a stored
 // authorization. A 400 response means the token is already invalid and is treated as
 // idempotent success. Local Ferventio revocation still removes the refresh token afterward.
-func (c *twitchOAuthClient) revokeAccessToken(ctx context.Context, credential domain.AuthCredential) error {
+func (c *Client) RevokeAccessToken(ctx context.Context, credential domain.AuthCredential) error {
 	lock := c.lockForCredential(credential.ID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -266,7 +264,7 @@ func (c *twitchOAuthClient) revokeAccessToken(ctx context.Context, credential do
 	return fmt.Errorf("Twitch revoke HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
-func (c *twitchOAuthClient) validate(ctx context.Context, accessToken string) (twitchValidationResponse, error) {
+func (c *Client) validate(ctx context.Context, accessToken string) (twitchValidationResponse, error) {
 	endpoint := strings.TrimSuffix(c.cfg.TwitchIDBaseURL, "/") + "/oauth2/validate"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -284,7 +282,7 @@ func (c *twitchOAuthClient) validate(ctx context.Context, accessToken string) (t
 		return twitchValidationResponse{}, fmt.Errorf("read Twitch validation response: %w", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		return twitchValidationResponse{}, errOAuthRevoked
+		return twitchValidationResponse{}, ErrRevoked
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return twitchValidationResponse{}, fmt.Errorf("Twitch validation HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -353,7 +351,7 @@ type twitchModeratedChannelsResponse struct {
 	} `json:"pagination"`
 }
 
-func (c *twitchOAuthClient) moderatedChannelIDs(ctx context.Context, credentialID string) ([]string, error) {
+func (c *Client) ModeratedChannelIDs(ctx context.Context, credentialID string) ([]string, error) {
 	now := time.Now().UTC()
 	c.moderatedMu.Lock()
 	if cached, ok := c.moderatedCache[credentialID]; ok && now.Before(cached.ExpiresAt) {
@@ -363,7 +361,7 @@ func (c *twitchOAuthClient) moderatedChannelIDs(ctx context.Context, credentialI
 	}
 	c.moderatedMu.Unlock()
 
-	credential, err := c.lease(ctx, credentialID, false)
+	credential, err := c.Lease(ctx, credentialID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +393,7 @@ func (c *twitchOAuthClient) moderatedChannelIDs(ctx context.Context, credentialI
 			return nil, fmt.Errorf("read moderated channels response: %w", readErr)
 		}
 		if response.StatusCode == http.StatusUnauthorized {
-			return nil, errOAuthRevoked
+			return nil, ErrRevoked
 		}
 		if response.StatusCode < 200 || response.StatusCode > 299 {
 			return nil, fmt.Errorf(

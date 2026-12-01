@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0xDive/ferventio-backend/internal/application/twitchoauth"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
 )
@@ -118,7 +119,7 @@ func (s *Server) beginBrowserAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noStore(w)
-	http.Redirect(w, r, s.oauth.authorizationURL(state), http.StatusFound)
+	http.Redirect(w, r, s.oauth.AuthorizationURL(state), http.StatusFound)
 }
 
 func (s *Server) publicAuthURL(state string) string {
@@ -148,7 +149,7 @@ func (s *Server) twitchOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		s.renderAppReturn(w, pending.AppCallbackURI, state, "", "missing_code")
 		return
 	}
-	credential, err := s.oauth.exchangeCode(r.Context(), code)
+	credential, err := s.oauth.ExchangeCode(r.Context(), code)
 	if err != nil {
 		s.log.Warn("Twitch OAuth exchange failed", "error", err)
 		s.renderAppReturn(w, pending.AppCallbackURI, state, "", "oauth_exchange_failed")
@@ -204,7 +205,7 @@ func (s *Server) completeMobileAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	// Validate the newly authorized Twitch credential before replacing the installation's
 	// current mobile session. A transient Twitch failure must not log out a working device.
-	credential, err := s.oauth.lease(r.Context(), handoff.CredentialID, false)
+	credential, err := s.oauth.Lease(r.Context(), handoff.CredentialID, false)
 	if err != nil {
 		_ = s.authStore.DeleteCredentialIfUnused(handoff.CredentialID)
 		s.writeOAuthLeaseError(w, err)
@@ -243,7 +244,7 @@ func (s *Server) leaseMobileToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	forceRefresh := r.URL.Query().Get("force_refresh") == "true"
-	credential, err := s.oauth.lease(r.Context(), session.CredentialID, forceRefresh)
+	credential, err := s.oauth.Lease(r.Context(), session.CredentialID, forceRefresh)
 	if err != nil {
 		s.writeOAuthLeaseError(w, err)
 		return
@@ -465,7 +466,7 @@ func (s *Server) revokeAllMobileSessions(w http.ResponseWriter, r *http.Request)
 
 	revokedTwitchTokens := 0
 	for _, credential := range targets.Credentials {
-		if err := s.oauth.revokeAccessToken(r.Context(), credential); err != nil {
+		if err := s.oauth.RevokeAccessToken(r.Context(), credential); err != nil {
 			s.log.Warn("Twitch access token revoke failed", "credential_id", credential.ID, "error", err)
 			continue
 		}
@@ -592,7 +593,7 @@ func (s *Server) writeAuthRecordError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) writeOAuthLeaseError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errOAuthRevoked) || errors.Is(err, domain.ErrAuthNotFound) {
+	if errors.Is(err, twitchoauth.ErrRevoked) || errors.Is(err, domain.ErrAuthNotFound) {
 		writeError(w, http.StatusUnauthorized, "Twitch authorization is no longer valid")
 		return
 	}

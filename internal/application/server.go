@@ -17,6 +17,7 @@ import (
 	"github.com/0xDive/ferventio-backend/internal/application/eventprocessor"
 	"github.com/0xDive/ferventio-backend/internal/application/pushsocket"
 	"github.com/0xDive/ferventio-backend/internal/application/settingssync"
+	"github.com/0xDive/ferventio-backend/internal/application/twitchoauth"
 	"github.com/0xDive/ferventio-backend/internal/config"
 	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/security"
@@ -36,7 +37,7 @@ type Server struct {
 	eventSubReconcile           chan struct{}
 	eventSub                    *eventSubManager
 	metadata                    *twitchMetadataClient
-	oauth                       *twitchOAuthClient
+	oauth                       *twitchoauth.Client
 	rateLimiter                 *rateLimiter
 	rateLimitGeneralPolicy      rateLimitPolicy
 	rateLimitAuthPolicy         rateLimitPolicy
@@ -84,7 +85,7 @@ func New(deps Dependencies) *Server {
 		eventSubReconcile: make(chan struct{}, 1),
 		eventSub:          newEventSubManager(deps.Config),
 		metadata:          newTwitchMetadataClient(deps.Config),
-		oauth:             newTwitchOAuthClient(deps.Config, deps.Auth),
+		oauth:             twitchoauth.New(deps.Config, deps.Auth),
 		rateLimiter:       newRateLimiter(deps.Config.RateLimitMaxKeys, deps.Config.RateLimitIdleTTL),
 		rateLimitGeneralPolicy: rateLimitPolicy{
 			name:      "general_ip",
@@ -261,7 +262,7 @@ func (s *Server) upsertRegistration(w http.ResponseWriter, r *http.Request) {
 		registration.UserID = credential.UserID
 		registration.UserLogin = credential.Login
 		requestedModeratorIDs := append([]string(nil), registration.ModeratorChannelIDs...)
-		verifiedModeratorIDs, verifyErr := s.oauth.moderatedChannelIDs(r.Context(), credential.ID)
+		verifiedModeratorIDs, verifyErr := s.oauth.ModeratedChannelIDs(r.Context(), credential.ID)
 		if verifyErr != nil {
 			// Never grant moderator-only subscriptions from client assertions. During a
 			// temporary Twitch failure, retain only previously verified IDs for this device.
