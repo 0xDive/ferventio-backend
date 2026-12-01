@@ -34,7 +34,6 @@ type settingsBackupHeader struct {
 	ContentHash   string `json:"contentHash"`
 }
 
-
 func (s *Service) Current(userID string) (domain.SettingsSyncSnapshot, bool, error) {
 	return s.store.Current(userID)
 }
