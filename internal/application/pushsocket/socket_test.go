@@ -1,8 +1,9 @@
-package application
+package pushsocket
 
 import (
 	"bufio"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -113,14 +114,13 @@ func TestPreAuthPingDoesNotExtendAbsoluteDeadline(t *testing.T) {
 }
 
 func TestPushSocketRejectsWhenPreAuthCapacityIsFull(t *testing.T) {
-	server := &Server{
-		preAuthSockets: make(chan struct{}, 1),
-		log:            newDiscardLogger(),
-	}
-	server.preAuthSockets <- struct{}{}
+	handler := New(NewHub(), nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		func(w http.ResponseWriter, status int, message string) { http.Error(w, message, status) })
+	handler.preAuth = make(chan struct{}, 1)
+	handler.preAuth <- struct{}{}
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/push/socket", nil)
-	server.pushSocket(recorder, request)
+	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}

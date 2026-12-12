@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/config"
 )
 
 func TestTwitchMetadataCachesTokenAndBadges(t *testing.T) {
@@ -45,7 +47,7 @@ func TestTwitchMetadataCachesTokenAndBadges(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	client := newTwitchMetadataClient(Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
+	client := newTwitchMetadataClient(config.Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
 	client.httpClient = server.Client()
 	client.identityURL = server.URL + "/oauth2/token"
 	client.helixURL = server.URL + "/helix"
@@ -92,7 +94,7 @@ func TestTwitchMetadataRefreshesRejectedToken(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	client := newTwitchMetadataClient(Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
+	client := newTwitchMetadataClient(config.Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
 	client.httpClient = server.Client()
 	client.identityURL = server.URL + "/oauth2/token"
 	client.helixURL = server.URL + "/helix"
@@ -109,7 +111,7 @@ func TestTwitchMetadataRefreshesRejectedToken(t *testing.T) {
 }
 
 func TestTwitchMetadataRejectsInvalidChannelID(t *testing.T) {
-	client := newTwitchMetadataClient(Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
+	client := newTwitchMetadataClient(config.Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
 	_, err := client.channelChatBadges(context.Background(), "not-a-number")
 	if err == nil || !strings.Contains(err.Error(), "invalid broadcaster ID") {
 		t.Fatalf("expected invalid broadcaster ID error, got %v", err)
@@ -117,7 +119,10 @@ func TestTwitchMetadataRejectsInvalidChannelID(t *testing.T) {
 }
 
 func TestTwitchMetadataHandlerDisabled(t *testing.T) {
-	server := NewServer(Config{}, nil, nil, nil, newDiscardLogger())
+	server := newTestServer(Dependencies{
+		Config: config.Config{},
+		Logger: newDiscardLogger(),
+	})
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/twitch/badges/global", nil)
 	server.Handler().ServeHTTP(recorder, request)
@@ -132,7 +137,7 @@ func newDiscardLogger() *slog.Logger {
 }
 
 func TestTwitchMetadataChannelCacheIsBoundedAndExpires(t *testing.T) {
-	client := newTwitchMetadataClient(Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
+	client := newTwitchMetadataClient(config.Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
 	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
 	client.now = func() time.Time { return now }
 
@@ -166,7 +171,7 @@ func TestTwitchMetadataCoalescesConcurrentChannelMisses(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	client := newTwitchMetadataClient(Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
+	client := newTwitchMetadataClient(config.Config{TwitchClientID: "client", TwitchClientSecret: "secret"})
 	client.httpClient = server.Client()
 	client.identityURL = server.URL + "/oauth2/token"
 	client.helixURL = server.URL + "/helix"

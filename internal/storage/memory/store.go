@@ -4,119 +4,93 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
-type Store struct {
+type RegistrationStore struct {
 	mu            sync.RWMutex
-	registrations map[string]Registration
+	registrations map[string]domain.Registration
 }
 
-// OpenStore returns an isolated in-memory repository. Production uses PostgresStorage.
-// The path argument is retained for source compatibility with the unit-test suite.
-func OpenStore(_ string) (*Store, error) {
-	return &Store{registrations: make(map[string]Registration)}, nil
+var _ domain.RegistrationRepository = (*RegistrationStore)(nil)
+
+// NewRegistrationStore creates an isolated in-memory registration repository.
+func NewRegistrationStore() *RegistrationStore {
+	return &RegistrationStore{registrations: make(map[string]domain.Registration)}
 }
 
-func (s *Store) Upsert(registration Registration) error {
+func (s *RegistrationStore) Upsert(registration domain.Registration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	providedSecret := registration.DeviceSecret
-	if providedSecret == "" {
-		return ErrSecretMismatch
+	if strings.TrimSpace(registration.InstallationID) == "" || providedSecret == "" {
+		return domain.ErrDeviceSecretMismatch
 	}
 	if existing, ok := s.registrations[registration.InstallationID]; ok &&
 		!registrationSecretMatches(existing, providedSecret) {
-		return ErrSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	}
-	registration.DeviceSecretHash = hashSecret(providedSecret)
+	registration.DeviceSecretHash = security.HashSecret(providedSecret)
 	registration.DeviceSecret = ""
-	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		cloneNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-		)
+	registration = cloneRegistration(registration)
 	s.registrations[registration.InstallationID] = registration
-	return s.persistLocked()
+	return nil
 }
 
-func (s *Store) List() []Registration {
+func (s *RegistrationStore) List() ([]domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	result := make([]Registration, 0, len(s.registrations))
+	result := make([]domain.Registration, 0, len(s.registrations))
 	for _, registration := range s.registrations {
-		registration.DeviceSecret = ""
-		registration.DeviceSecretHash = ""
-		registration.ChannelIDs = append([]string(nil), registration.ChannelIDs...)
-		registration.ModeratorChannelIDs = append([]string(nil), registration.ModeratorChannelIDs...)
-		registration.NotificationRules = append([]string(nil), registration.NotificationRules...)
-		registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-		registration.NotificationChannelMutedUntilEpochMillis =
-			cloneNotificationChannelMutedUntilEpochMillis(
-				registration.NotificationChannelMutedUntilEpochMillis,
-			)
-		registration.HighlightPhrases = append([]string(nil), registration.HighlightPhrases...)
-		registration.SelectedUserLogins = append([]string(nil), registration.SelectedUserLogins...)
-		result = append(result, registration)
+		result = append(result, publicRegistration(registration))
 	}
-	return result
+	return result, nil
 }
 
-func (s *Store) Get(installationID string) (Registration, error) {
+func (s *RegistrationStore) Get(installationID string) (domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	registration, ok := s.registrations[installationID]
 	if !ok {
-		return Registration{}, ErrNotFound
+		return domain.Registration{}, domain.ErrRegistrationNotFound
 	}
-	registration.DeviceSecret = ""
-	registration.DeviceSecretHash = ""
-	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		cloneNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-		)
-	return registration, nil
+	return publicRegistration(registration), nil
 }
 
-func (s *Store) Authenticate(installationID, deviceSecret string) (Registration, error) {
+func (s *RegistrationStore) Authenticate(installationID, deviceSecret string) (domain.Registration, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	registration, ok := s.registrations[installationID]
 	if !ok {
-		return Registration{}, ErrNotFound
+		return domain.Registration{}, domain.ErrRegistrationNotFound
 	}
 	if !registrationSecretMatches(registration, deviceSecret) {
-		return Registration{}, ErrSecretMismatch
+		return domain.Registration{}, domain.ErrDeviceSecretMismatch
 	}
-	registration.DeviceSecret = ""
-	registration.DeviceSecretHash = ""
-	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
-	registration.NotificationChannelMutedUntilEpochMillis =
-		cloneNotificationChannelMutedUntilEpochMillis(
-			registration.NotificationChannelMutedUntilEpochMillis,
-		)
-	return registration, nil
+	return publicRegistration(registration), nil
 }
 
-func (s *Store) Delete(installationID, deviceSecret string) error {
+func (s *RegistrationStore) Delete(installationID, deviceSecret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	registration, ok := s.registrations[installationID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrRegistrationNotFound
 	}
 	if !registrationSecretMatches(registration, deviceSecret) {
-		return ErrSecretMismatch
+		return domain.ErrDeviceSecretMismatch
 	}
 	delete(s.registrations, installationID)
-	return s.persistLocked()
+	return nil
 }
 
 // DeleteForAccount removes push registrations bound to one Twitch user or explicitly
 // identified by the account auth store. It is an internal destructive operation and
 // therefore does not accept device secrets.
-func (s *Store) DeleteForAccount(userID string, installationIDs []string) ([]string, error) {
+func (s *RegistrationStore) DeleteForAccount(userID string, installationIDs []string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	userID = strings.TrimSpace(userID)
@@ -139,10 +113,29 @@ func (s *Store) DeleteForAccount(userID string, installationIDs []string) ([]str
 		return nil, nil
 	}
 	sort.Strings(removed)
-	if err := s.persistLocked(); err != nil {
-		return nil, err
-	}
 	return removed, nil
+}
+
+// Registration snapshots must not share mutable slices or maps with callers.
+// PostgreSQL returns detached values; the in-memory adapter must do the same.
+func cloneRegistration(registration domain.Registration) domain.Registration {
+	registration.ChannelIDs = append([]string(nil), registration.ChannelIDs...)
+	registration.ModeratorChannelIDs = append([]string(nil), registration.ModeratorChannelIDs...)
+	registration.NotificationRules = append([]string(nil), registration.NotificationRules...)
+	registration.NotificationChannelRules = cloneNotificationChannelRules(registration.NotificationChannelRules)
+	registration.NotificationChannelMutedUntilEpochMillis =
+		cloneNotificationChannelMutedUntilEpochMillis(
+			registration.NotificationChannelMutedUntilEpochMillis,
+		)
+	registration.HighlightPhrases = append([]string(nil), registration.HighlightPhrases...)
+	registration.SelectedUserLogins = append([]string(nil), registration.SelectedUserLogins...)
+	return registration
+}
+
+func publicRegistration(registration domain.Registration) domain.Registration {
+	registration.DeviceSecret = ""
+	registration.DeviceSecretHash = ""
+	return cloneRegistration(registration)
 }
 
 func cloneNotificationChannelMutedUntilEpochMillis(value map[string]int64) map[string]int64 {
@@ -167,16 +160,12 @@ func cloneNotificationChannelRules(value map[string][]string) map[string][]strin
 	return result
 }
 
-func registrationSecretMatches(registration Registration, provided string) bool {
+func registrationSecretMatches(registration domain.Registration, provided string) bool {
 	if provided == "" {
 		return false
 	}
 	if registration.DeviceSecretHash != "" {
-		return secureHashEqual(registration.DeviceSecretHash, hashSecret(provided))
+		return security.EqualHash(registration.DeviceSecretHash, security.HashSecret(provided))
 	}
-	return secureEqual(registration.DeviceSecret, provided)
-}
-
-func (s *Store) persistLocked() error {
-	return nil
+	return security.EqualSecret(registration.DeviceSecret, provided)
 }

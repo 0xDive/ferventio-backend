@@ -10,20 +10,8 @@ fail() {
   failed=1
 }
 
-for package in domain config push security storage; do
-  path="internal/$package"
-  [ -d "$path" ] || continue
-  if grep -R --include='*.go' -n 'github.com/0xDive/ferventio-backend/internal/application' "$path" >/dev/null 2>&1; then
-    fail "$path imports internal/application; adapters and domain must not depend on orchestration"
-  fi
-done
-
-if grep -R --include='*.go' -n 'internal/storage/memory' cmd/ferventio-backend >/dev/null 2>&1; then
-  fail "production composition root imports the in-memory test adapter"
-fi
-
-if ! grep -R --include='*.go' -n 'storage/postgres' cmd/ferventio-backend >/dev/null 2>&1; then
-  fail "production composition root does not wire PostgreSQL storage"
+if ! go run ./scripts/architecture; then
+  failed=1
 fi
 
 if find internal/application -type f -name '*.sql' -print | grep -q .; then
@@ -44,6 +32,13 @@ fi
 
 if ! grep -F 'GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase-service-account.json' compose.fcm.yaml >/dev/null 2>&1; then
   fail "FCM credential path must match the mounted secret target"
+fi
+
+# go.mod owns the toolchain pin; the container builder must use the same release.
+toolchain="$(awk '$1 == "toolchain" { print $2 }' go.mod)"
+docker_toolchain="$(sed -n 's/^FROM golang:\([0-9][0-9.]*\)-[^ ]* AS build$/go\1/p' Dockerfile)"
+if [ -z "$toolchain" ] || [ "$toolchain" != "$docker_toolchain" ]; then
+  fail "Docker build Go version must match the go.mod toolchain directive"
 fi
 
 if [ "$failed" -ne 0 ]; then

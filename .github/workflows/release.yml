@@ -1,0 +1,71 @@
+name: Backend release
+
+on:
+  push:
+    tags: ['backend-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag and source
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "backend-v$version"
+          git merge-base --is-ancestor HEAD origin/main
+          mkdir dist
+          awk -v heading="[$version]" '
+            $1 == "##" { if (printing) exit; printing = ($2 == heading); next }
+            printing { print }
+          ' CHANGELOG.md > dist/notes.md
+          test -s dist/notes.md
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify and package Linux binaries
+        run: |
+          set -euo pipefail
+          go mod verify
+          go test ./...
+          for arch in amd64 arm64; do
+            dir="ferventio-$GITHUB_REF_NAME-linux-$arch"
+            mkdir "$dir"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w -buildid=" -o "$dir/ferventio-backend" ./cmd/ferventio-backend
+            cp README.md LICENSE VERSION CHANGELOG.md "$dir/"
+            tar -czf "dist/$dir.tar.gz" "$dir"
+          done
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: backend-packages
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: backend-packages
+      - name: Publish tagged GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Ferventio Backend ${GITHUB_REF_NAME#backend-v}" \
+            --notes-file notes.md *.tar.gz SHA256SUMS

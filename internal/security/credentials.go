@@ -1,6 +1,7 @@
 package security
 
 import (
+	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
@@ -48,6 +49,20 @@ func RandomToken(prefix string, size int) (string, error) {
 	return prefix + base64.RawURLEncoding.EncodeToString(buffer), nil
 }
 
+// NewAESGCM constructs the common authenticated encryption primitive.
+// The auth configuration validates the required 256-bit key before calling it.
+func NewAESGCM(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("create auth cipher: %w", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("create auth AEAD: %w", err)
+	}
+	return aead, nil
+}
+
 // Seal encrypts one OAuth value with AES-GCM and purpose-bound associated data.
 func Seal(aead cipher.AEAD, purpose, plaintext string) (domain.EncryptedValue, error) {
 	if aead == nil {
@@ -72,6 +87,11 @@ func Open(aead cipher.AEAD, purpose string, value domain.EncryptedValue) (string
 	nonce, err := base64.RawURLEncoding.DecodeString(value.Nonce)
 	if err != nil {
 		return "", fmt.Errorf("decode auth nonce: %w", err)
+	}
+	// AEAD.Open panics on a nonce of the wrong length. Persisted or imported
+	// encrypted data is not trusted to satisfy that precondition.
+	if len(nonce) != aead.NonceSize() {
+		return "", errors.New("invalid auth nonce length")
 	}
 	ciphertext, err := base64.RawURLEncoding.DecodeString(value.Ciphertext)
 	if err != nil {

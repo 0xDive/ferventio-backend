@@ -8,12 +8,16 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
+
+	"github.com/0xDive/ferventio-backend/internal/application/eventinbox"
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestAssignUserChatChannelsKeepsModeratedChannelsOnUserTransport(t *testing.T) {
-	registrations := []Registration{
+	registrations := []domain.Registration{
 		{
 			UserID:              "user-a",
 			ChannelIDs:          []string{"channel-1", "channel-2"},
@@ -27,7 +31,7 @@ func TestAssignUserChatChannelsKeepsModeratedChannelsOnUserTransport(t *testing.
 		},
 	}
 
-	assigned := assignUserChatChannels(registrations, true)
+	assigned := assignUserChatChannels(registrations)
 	want := map[string][]string{
 		"user-a": {"channel-1", "channel-2"},
 		"user-b": {"channel-3"},
@@ -38,14 +42,14 @@ func TestAssignUserChatChannelsKeepsModeratedChannelsOnUserTransport(t *testing.
 }
 
 func TestAssignUserChatChannelsKeepsViewerChannelsWithoutWebhook(t *testing.T) {
-	registrations := []Registration{
+	registrations := []domain.Registration{
 		{
 			UserID:            "viewer",
 			ChannelIDs:        []string{"channel-2", "channel-1"},
 			NotificationRules: []string{"highlight"},
 		},
 	}
-	assigned := assignUserChatChannels(registrations, false)
+	assigned := assignUserChatChannels(registrations)
 	want := map[string][]string{"viewer": {"channel-1", "channel-2"}}
 	if !reflect.DeepEqual(assigned, want) {
 		t.Fatalf("assigned = %#v, want %#v", assigned, want)
@@ -53,7 +57,7 @@ func TestAssignUserChatChannelsKeepsViewerChannelsWithoutWebhook(t *testing.T) {
 }
 
 func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
-	registrations := []Registration{
+	registrations := []domain.Registration{
 		{
 			UserID:            "viewer",
 			ChannelIDs:        []string{"channel-1", "channel-2"},
@@ -68,7 +72,7 @@ func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
 		},
 	}
 
-	assigned := assignUserChatChannels(registrations, true)
+	assigned := assignUserChatChannels(registrations)
 	want := map[string][]string{"viewer": {"channel-1"}}
 	if !reflect.DeepEqual(assigned, want) {
 		t.Fatalf("assigned = %#v, want %#v", assigned, want)
@@ -76,15 +80,10 @@ func TestAssignUserChatChannelsHonorsPerChannelOverrides(t *testing.T) {
 }
 
 func TestEnqueueUserChatEventDeduplicatesAcrossUserSessions(t *testing.T) {
-	deliveries := newMemoryDeliveryStore()
-	server := &Server{
-		deliveries:    deliveries,
-		audit:         newMemoryAuditStore(),
-		eventQueue:    make(chan queuedEventSub, 4),
-		eventInFlight: map[string]struct{}{},
-		eventMu:       sync.Mutex{},
-		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
+	deliveries := memory.NewDeliveryStore()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	inbox := eventinbox.New(deliveries, nil, func(domain.AuditRecord) {}, logger)
+	manager := newUserChatEventSubManager(config.Config{}, nil, nil, inbox, logger)
 	message := userChatWebSocketMessage{}
 	message.Metadata.MessageID = "transport-message-a"
 	message.Metadata.SubscriptionType = "channel.chat.message"
@@ -99,16 +98,19 @@ func TestEnqueueUserChatEventDeduplicatesAcrossUserSessions(t *testing.T) {
 		"broadcaster_user_login": "channel",
 		"message":                map[string]any{"text": "hello"},
 	}
-	if err := server.enqueueUserChatEvent(message); err != nil {
+	if err := manager.enqueue(message); err != nil {
 		t.Fatal(err)
 	}
 	message.Metadata.MessageID = "transport-message-b"
 	message.Payload.Subscription.ID = "subscription-b"
-	if err := server.enqueueUserChatEvent(message); err != nil {
+	if err := manager.enqueue(message); err != nil {
 		t.Fatal(err)
 	}
 
-	items := deliveries.ListEventSubInbox(10)
+	items, err := deliveries.ListEventSubInbox(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(items) != 1 {
 		t.Fatalf("inbox length = %d, want 1", len(items))
 	}
@@ -134,11 +136,10 @@ func TestCreateUserChatSubscriptionUsesUserTokenAndWebSocketTransport(t *testing
 	}))
 	defer server.Close()
 
-	application := &Server{cfg: Config{
+	manager := newUserChatEventSubManager(config.Config{
 		TwitchClientID:     "client-id",
 		TwitchHelixBaseURL: server.URL,
-	}}
-	manager := newUserChatEventSubManager(application)
+	}, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := manager.createChatSubscription(
 		t.Context(),
 		"user-token",

@@ -1,28 +1,34 @@
 package memory
 
 import (
+	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
 )
 
 type AuditStore struct {
-	mu    sync.RWMutex
-	state auditDiskState
+	mu      sync.RWMutex
+	records []domain.AuditRecord
 }
 
-func newMemoryAuditStore() *AuditStore {
-	return &AuditStore{state: auditDiskState{Version: 1, Records: []AuditRecord{}}}
+var _ domain.AuditRepository = (*AuditStore)(nil)
+
+// NewAuditStore creates an isolated in-memory audit repository.
+func NewAuditStore() *AuditStore {
+	return &AuditStore{}
 }
 
-func OpenAuditStore(_ string) (*AuditStore, error) {
-	return newMemoryAuditStore(), nil
-}
-func (s *AuditStore) Append(record AuditRecord) error {
+func (s *AuditStore) Append(record domain.AuditRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	record = domain.NormalizeAuditRecord(record)
 	if record.ID == "" {
-		value, err := randomToken("audit_", 12)
+		value, err := security.RandomToken("audit_", 12)
 		if err != nil {
 			return err
 		}
@@ -31,46 +37,40 @@ func (s *AuditStore) Append(record AuditRecord) error {
 	if record.Timestamp.IsZero() {
 		record.Timestamp = time.Now().UTC()
 	}
-	if len(record.Detail) > 1_000 {
-		record.Detail = record.Detail[:1_000]
+	for _, existing := range s.records {
+		if existing.ID == record.ID {
+			return errors.New("audit record id already exists")
+		}
 	}
-	s.state.Records = append(s.state.Records, record)
+	s.records = append(s.records, record)
 	s.trimLocked()
-	return s.persistLocked()
+	return nil
 }
 
-func (s *AuditStore) List(limit int) []AuditRecord {
+func (s *AuditStore) ListAudit(limit int) ([]domain.AuditRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 || limit > 1_000 {
 		limit = 200
 	}
-	start := len(s.state.Records) - limit
-	if start < 0 {
-		start = 0
-	}
-	result := append([]AuditRecord(nil), s.state.Records[start:]...)
-	sort.Slice(result, func(i, j int) bool { return result[i].Timestamp.After(result[j].Timestamp) })
-	return result
+	result := append([]domain.AuditRecord(nil), s.records...)
+	sortAuditRecords(result)
+	return result[:min(limit, len(result))], nil
 }
 
 func (s *AuditStore) trimLocked() {
-	if len(s.state.Records) <= maxAuditRecords {
+	if len(s.records) <= domain.MaxAuditRecords {
 		return
 	}
-	start := len(s.state.Records) - maxAuditRecords
-	s.state.Records = append([]AuditRecord(nil), s.state.Records[start:]...)
+	sortAuditRecords(s.records)
+	s.records = slices.Delete(s.records, domain.MaxAuditRecords, len(s.records))
 }
 
-func (s *AuditStore) persistLocked() error {
-	return nil
+func sortAuditRecords(records []domain.AuditRecord) {
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].Timestamp.Equal(records[j].Timestamp) {
+			return records[i].ID > records[j].ID
+		}
+		return records[i].Timestamp.After(records[j].Timestamp)
+	})
 }
-
-// ListAudit implements AuditRepository without colliding with DeliveryRepository.List
-// on the shared PostgreSQL implementation.
-func (s *AuditStore) ListAudit(limit int) []AuditRecord {
-	return s.List(limit)
-}
-
-// NewAuditStore creates an isolated in-memory audit repository.
-func NewAuditStore() *AuditStore { return newMemoryAuditStore() }

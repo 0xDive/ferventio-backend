@@ -6,33 +6,29 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
-	temporary := t.TempDir()
 	cfg := revocationTestConfig("")
 	cfg.AuthSessionTTL = 365 * 24 * time.Hour
 	cfg.AuthLeaseTTL = time.Minute
-	authStore, err := OpenAuthStore(filepath.Join(temporary, "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrationStore, err := OpenStore(filepath.Join(temporary, "registrations.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	deliveryStore, err := OpenDeliveryStore(filepath.Join(temporary, "deliveries.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	auditStore := newMemoryAuditStore()
+	registrationStore := memory.NewRegistrationStore()
+	deliveryStore := memory.NewDeliveryStore()
+	auditStore := memory.NewAuditStore()
 
 	now := time.Now().UTC()
-	credential := authCredential{
+	credential := domain.AuthCredential{
 		ID:              "credential-shared",
 		ClientID:        "client",
 		UserID:          "user-1",
@@ -58,9 +54,9 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := authStore.PutPending("pending-target", pendingAuthRecord{
+	if err := authStore.PutPending("pending-target", domain.PendingAuthRecord{
 		InstallationID: targetInstallation,
-		DeviceHash:     hashSecret(targetSecret),
+		DeviceHash:     security.HashSecret(targetSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
@@ -69,19 +65,19 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	}
 	handoffCredential := credential
 	handoffCredential.ID = "credential-handoff"
-	if err := authStore.PutCredentialAndHandoff(handoffCredential, "handoff-target", authHandoffRecord{
+	if err := authStore.PutCredentialAndHandoff(handoffCredential, "handoff-target", domain.AuthHandoffRecord{
 		CredentialID:   handoffCredential.ID,
 		InstallationID: targetInstallation,
-		DeviceHash:     hashSecret(targetSecret),
+		DeviceHash:     security.HashSecret(targetSecret),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret("state-target"),
+		StateHash:      security.HashSecret("state-target"),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, registration := range []Registration{
+	for _, registration := range []domain.Registration{
 		{InstallationID: targetInstallation, DeviceSecret: targetSecret, Provider: "socket"},
 		{InstallationID: otherInstallation, DeviceSecret: otherSecret, Provider: "socket"},
 	} {
@@ -89,7 +85,7 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, record := range []DeliveryRecord{
+	for _, record := range []domain.DeliveryRecord{
 		{ID: "delivery-target", EventID: "event-target", InstallationID: targetInstallation},
 		{ID: "delivery-other", EventID: "event-other", InstallationID: otherInstallation},
 	} {
@@ -98,15 +94,14 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 		}
 	}
 
-	server := NewServerWithStores(
-		cfg,
-		registrationStore,
-		authStore,
-		nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		deliveryStore,
-		auditStore,
-	)
+	server := newTestServer(Dependencies{
+		Config:        cfg,
+		Registrations: registrationStore,
+		Auth:          authStore,
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Deliveries:    deliveryStore,
+		Audit:         auditStore,
+	})
 	request := httptest.NewRequest(http.MethodDelete, "/v1/auth/device", nil)
 	request.Header.Set("Authorization", "Bearer "+targetToken)
 	request.Header.Set("X-Installation-ID", targetInstallation)
@@ -123,7 +118,7 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 		t.Fatalf("retry status=%d body=%s", retryResponse.Code, retryResponse.Body.String())
 	}
 
-	if _, err := authStore.ResolveSession(targetToken, targetInstallation, targetSecret, 0); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := authStore.ResolveSession(targetToken, targetInstallation, targetSecret, 0); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("target session must be revoked, got %v", err)
 	}
 	if _, err := authStore.ResolveSession(otherToken, otherInstallation, otherSecret, 0); err != nil {
@@ -132,29 +127,32 @@ func TestRevokeMobileDeviceRemovesOnlyTargetInstallation(t *testing.T) {
 	if _, err := authStore.GetCredential(credential.ID); err != nil {
 		t.Fatalf("credential used by another device must remain: %v", err)
 	}
-	if _, err := authStore.GetPending("pending-target"); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := authStore.GetPending("pending-target"); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("pending auth must be removed, got %v", err)
 	}
-	if _, err := authStore.ConsumeHandoff("handoff-target", targetInstallation, targetSecret, "state-target"); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := authStore.ConsumeHandoff("handoff-target", targetInstallation, targetSecret, "state-target"); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("handoff must be removed, got %v", err)
 	}
-	if _, err := authStore.GetCredential(handoffCredential.ID); !errors.Is(err, ErrAuthNotFound) {
+	if _, err := authStore.GetCredential(handoffCredential.ID); !errors.Is(err, domain.ErrAuthNotFound) {
 		t.Fatalf("orphaned handoff credential must be removed, got %v", err)
 	}
-	if _, err := registrationStore.Get(targetInstallation); !errors.Is(err, ErrNotFound) {
+	if _, err := registrationStore.Get(targetInstallation); !errors.Is(err, domain.ErrRegistrationNotFound) {
 		t.Fatalf("target push registration must be removed, got %v", err)
 	}
 	if _, err := registrationStore.Get(otherInstallation); err != nil {
 		t.Fatalf("other registration must remain: %v", err)
 	}
 	deliveryCheckAt := time.Now().UTC().Add(time.Second)
-	if pending := deliveryStore.PendingForInstallation(targetInstallation, 10, deliveryCheckAt); len(pending) != 0 {
+	if pending, err := deliveryStore.PendingForInstallation(targetInstallation, 10, deliveryCheckAt); err != nil || len(pending) != 0 {
 		t.Fatalf("target deliveries must be removed: %+v", pending)
 	}
-	if pending := deliveryStore.PendingForInstallation(otherInstallation, 10, deliveryCheckAt); len(pending) != 1 {
+	if pending, err := deliveryStore.PendingForInstallation(otherInstallation, 10, deliveryCheckAt); err != nil || len(pending) != 1 {
 		t.Fatalf("other deliveries must remain: %+v", pending)
 	}
-	records := auditStore.List(10)
+	records, err := auditStore.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(records) != 1 || records[0].Action != "auth.device.revoke" || records[0].InstallationID != targetInstallation {
 		t.Fatalf("unexpected audit records: %+v", records)
 	}
@@ -164,12 +162,12 @@ func TestRevokeMobileDeviceRejectsWrongDeviceSecretWithoutMutation(t *testing.T)
 	cfg := revocationTestConfig("")
 	cfg.AuthSessionTTL = 24 * time.Hour
 	cfg.AuthLeaseTTL = time.Minute
-	authStore, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), cfg.AuthEncryptionKey)
+	authStore, err := memory.NewAuthStore(cfg.AuthEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	credential := authCredential{
+	credential := domain.AuthCredential{
 		ID:              "credential",
 		AccessToken:     "access",
 		RefreshToken:    "refresh",
@@ -186,7 +184,11 @@ func TestRevokeMobileDeviceRejectsWrongDeviceSecretWithoutMutation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(cfg, nil, authStore, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newTestServer(Dependencies{
+		Config: cfg,
+		Auth:   authStore,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
 	wrongBearerRequest := httptest.NewRequest(http.MethodDelete, "/v1/auth/device", nil)
 	wrongBearerRequest.Header.Set("Authorization", "Bearer wrong-token")
 	wrongBearerRequest.Header.Set("X-Installation-ID", installationID)

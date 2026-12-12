@@ -12,6 +12,7 @@ import (
 
 	"github.com/0xDive/ferventio-backend/internal/application"
 	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
 	"github.com/0xDive/ferventio-backend/internal/push"
 	"github.com/0xDive/ferventio-backend/internal/storage/postgres"
 )
@@ -49,7 +50,7 @@ func run(logger *slog.Logger) error {
 		"migrations", cfg.DatabaseMigrate,
 	)
 
-	var authRepository application.AuthRepository
+	var authRepository domain.AuthRepository
 	if cfg.AuthEnabled() {
 		authRepository = storage
 		logger.Info("Ferventio OAuth broker enabled", "redirect", cfg.TwitchRedirectURL)

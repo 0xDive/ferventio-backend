@@ -5,33 +5,37 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/0xDive/ferventio-backend/internal/domain"
 )
+
+type settingsSyncUserState struct {
+	Current *domain.SettingsSyncSnapshot
+	History []domain.SettingsSyncSnapshot
+}
 
 type SettingsSyncStore struct {
 	mu    sync.RWMutex
-	state settingsSyncDiskState
+	users map[string]settingsSyncUserState
 }
 
-func OpenSettingsSyncStore(_ string) (*SettingsSyncStore, error) {
-	return newMemorySettingsSyncStore(), nil
-}
-func newMemorySettingsSyncStore() *SettingsSyncStore {
+var _ domain.SettingsSyncRepository = (*SettingsSyncStore)(nil)
+
+// NewSettingsSyncStore creates an isolated in-memory settings repository.
+func NewSettingsSyncStore() *SettingsSyncStore {
 	return &SettingsSyncStore{
-		state: settingsSyncDiskState{
-			Version: 1,
-			Users:   map[string]settingsSyncUserState{},
-		},
+		users: make(map[string]settingsSyncUserState),
 	}
 }
 
-func (s *SettingsSyncStore) Current(userID string) (SettingsSyncSnapshot, bool) {
+func (s *SettingsSyncStore) Current(userID string) (domain.SettingsSyncSnapshot, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	state, ok := s.state.Users[userID]
+	state, ok := s.users[userID]
 	if !ok || state.Current == nil {
-		return SettingsSyncSnapshot{}, false
+		return domain.SettingsSyncSnapshot{}, false, nil
 	}
-	return cloneSettingsSyncSnapshot(*state.Current), true
+	return state.Current.Clone(), true, nil
 }
 
 func (s *SettingsSyncStore) Put(
@@ -42,7 +46,7 @@ func (s *SettingsSyncStore) Put(
 	appVersion string,
 	contentHash string,
 	payload json.RawMessage,
-) (SettingsSyncSnapshot, error) {
+) (domain.SettingsSyncSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.putLocked(userID, installationID, baseRevision, force, appVersion, contentHash, payload)
@@ -56,119 +60,80 @@ func (s *SettingsSyncStore) putLocked(
 	appVersion string,
 	contentHash string,
 	payload json.RawMessage,
-) (SettingsSyncSnapshot, error) {
-	userState, hadUserState := s.state.Users[userID]
-	previousUserState := userState
-	currentRevision := int64(0)
-	if userState.Current != nil {
-		currentRevision = userState.Current.Revision
-	}
-	if !force && baseRevision != currentRevision {
-		if userState.Current == nil {
-			return SettingsSyncSnapshot{}, ErrSettingsSyncConflict
-		}
-		return cloneSettingsSyncSnapshot(*userState.Current), ErrSettingsSyncConflict
-	}
-	if userState.Current != nil && userState.Current.ContentHash == contentHash {
-		return cloneSettingsSyncSnapshot(*userState.Current), nil
-	}
-
-	now := time.Now().UTC()
-	next := SettingsSyncSnapshot{
-		Revision:                currentRevision + 1,
-		UpdatedAt:               now,
+) (domain.SettingsSyncSnapshot, error) {
+	next, appendRevision, err := domain.PlanSettingsPut(s.users[userID].Current, baseRevision, force, domain.SettingsSyncSnapshot{
 		UpdatedByInstallationID: installationID,
 		AppVersion:              appVersion,
 		ContentHash:             contentHash,
-		Payload:                 append(json.RawMessage(nil), payload...),
+		Payload:                 payload,
+	}, time.Now().UTC())
+	if err != nil || !appendRevision {
+		return next, err
 	}
+	return s.appendRevisionLocked(userID, next), nil
+}
+
+// appendRevisionLocked commits a planned snapshot and retains bounded history.
+func (s *SettingsSyncStore) appendRevisionLocked(userID string, next domain.SettingsSyncSnapshot) domain.SettingsSyncSnapshot {
+	userState := s.users[userID]
 	if userState.Current != nil {
-		userState.History = append([]SettingsSyncSnapshot{cloneSettingsSyncSnapshot(*userState.Current)}, userState.History...)
-		if len(userState.History) > maxSettingsSyncHistory {
-			userState.History = userState.History[:maxSettingsSyncHistory]
+		userState.History = append([]domain.SettingsSyncSnapshot{userState.Current.Clone()}, userState.History...)
+		if len(userState.History) > domain.MaxSettingsSyncHistory {
+			userState.History = userState.History[:domain.MaxSettingsSyncHistory]
 		}
 	}
 	userState.Current = &next
-	s.state.Users[userID] = userState
-	if err := s.persistLocked(); err != nil {
-		if hadUserState {
-			s.state.Users[userID] = previousUserState
-		} else {
-			delete(s.state.Users, userID)
-		}
-		return SettingsSyncSnapshot{}, err
-	}
-	return cloneSettingsSyncSnapshot(next), nil
+	s.users[userID] = userState
+	return next.Clone()
 }
 
-func (s *SettingsSyncStore) History(userID string) []SettingsSyncSnapshot {
+func (s *SettingsSyncStore) History(userID string) ([]domain.SettingsSyncSnapshot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	userState, ok := s.state.Users[userID]
+	userState, ok := s.users[userID]
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	result := make([]SettingsSyncSnapshot, 0, len(userState.History)+1)
+	result := make([]domain.SettingsSyncSnapshot, 0, len(userState.History)+1)
 	if userState.Current != nil {
-		result = append(result, cloneSettingsSyncSnapshot(*userState.Current))
+		result = append(result, userState.Current.Clone())
 	}
 	for _, snapshot := range userState.History {
-		result = append(result, cloneSettingsSyncSnapshot(snapshot))
+		result = append(result, snapshot.Clone())
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Revision > result[j].Revision })
-	return result
+	return result, nil
 }
 
 func (s *SettingsSyncStore) Restore(
 	userID string,
 	installationID string,
 	revision int64,
-) (SettingsSyncSnapshot, error) {
+) (domain.SettingsSyncSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	userState, ok := s.state.Users[userID]
+	userState, ok := s.users[userID]
 	if !ok {
-		return SettingsSyncSnapshot{}, ErrSettingsSyncRevisionNotFound
+		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncRevisionNotFound
 	}
-	var source *SettingsSyncSnapshot
+	var source *domain.SettingsSyncSnapshot
 	if userState.Current != nil && userState.Current.Revision == revision {
-		copy := cloneSettingsSyncSnapshot(*userState.Current)
+		copy := userState.Current.Clone()
 		source = &copy
 	} else {
 		for _, candidate := range userState.History {
 			if candidate.Revision == revision {
-				copy := cloneSettingsSyncSnapshot(candidate)
+				copy := candidate.Clone()
 				source = &copy
 				break
 			}
 		}
 	}
 	if source == nil {
-		return SettingsSyncSnapshot{}, ErrSettingsSyncRevisionNotFound
+		return domain.SettingsSyncSnapshot{}, domain.ErrSettingsSyncRevisionNotFound
 	}
-	currentRevision := int64(0)
-	if userState.Current != nil {
-		currentRevision = userState.Current.Revision
-	}
-	return s.putLocked(
-		userID,
-		installationID,
-		currentRevision,
-		true,
-		source.AppVersion,
-		source.ContentHash,
-		source.Payload,
-	)
+	source.UpdatedByInstallationID = installationID
+	next := domain.NextSettingsRevision(userState.Current, *source, time.Now().UTC())
+	return s.appendRevisionLocked(userID, next), nil
 }
-
-func (s *SettingsSyncStore) persistLocked() error {
-	return nil
-}
-func cloneSettingsSyncSnapshot(snapshot SettingsSyncSnapshot) SettingsSyncSnapshot {
-	snapshot.Payload = append(json.RawMessage(nil), snapshot.Payload...)
-	return snapshot
-}
-
-// NewSettingsSyncStore creates an isolated in-memory settings repository.
-func NewSettingsSyncStore() *SettingsSyncStore { return newMemorySettingsSyncStore() }

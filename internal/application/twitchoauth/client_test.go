@@ -1,18 +1,23 @@
-package application
+package twitchoauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"reflect"
+	"github.com/0xDive/ferventio-backend/internal/config"
+	"github.com/0xDive/ferventio-backend/internal/domain"
+	"github.com/0xDive/ferventio-backend/internal/security"
+	"github.com/0xDive/ferventio-backend/internal/storage/memory"
 )
 
 func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
@@ -51,12 +56,12 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := store.PutCredential(authCredential{
+	if err := store.PutCredential(domain.AuthCredential{
 		ID:              "credential",
 		ClientID:        "client",
 		UserID:          "user",
@@ -71,19 +76,19 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Keep the credential alive while the test refreshes it.
-	if err := store.PutHandoff("handoff", authHandoffRecord{
+	if err := store.PutHandoff("handoff", domain.AuthHandoffRecord{
 		CredentialID:   "credential",
 		InstallationID: "installation",
-		DeviceHash:     hashSecret("device-secret-that-is-long-enough-000000"),
+		DeviceHash:     security.HashSecret("device-secret-that-is-long-enough-000000"),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret("state"),
+		StateHash:      security.HashSecret("state"),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	client := newTwitchOAuthClient(Config{
+	client := New(config.Config{
 		TwitchClientID:     "client",
 		TwitchClientSecret: "secret",
 		TwitchIDBaseURL:    twitch.URL,
@@ -94,13 +99,13 @@ func TestTwitchOAuthLeaseSerializesRefreshAndPersistsRotation(t *testing.T) {
 	}, store)
 
 	var wg sync.WaitGroup
-	results := make(chan authCredential, 2)
+	results := make(chan domain.AuthCredential, 2)
 	errorsCh := make(chan error, 2)
 	for range 2 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			credential, leaseErr := client.lease(context.Background(), "credential", false)
+			credential, leaseErr := client.Lease(context.Background(), "credential", false)
 			if leaseErr != nil {
 				errorsCh <- leaseErr
 				return
@@ -158,24 +163,24 @@ func TestModeratedChannelIDsUsesVerifiedHelixPages(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := store.PutCredential(authCredential{
+	if err := store.PutCredential(domain.AuthCredential{
 		ID: "credential-1", ClientID: "client-id", UserID: "user-1", Login: "viewer",
 		Scopes: []string{"user:read:moderated_channels"}, AccessToken: "access-token", RefreshToken: "refresh-token",
 		AccessExpiresAt: now.Add(time.Hour), LastValidatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	client := &twitchOAuthClient{
-		cfg:   Config{TwitchClientID: "client-id", TwitchHelixBaseURL: twitch.URL},
+	client := &Client{
+		cfg:   config.Config{TwitchClientID: "client-id", TwitchHelixBaseURL: twitch.URL},
 		store: store,
 		http:  twitch.Client(),
 	}
-	ids, err := client.moderatedChannelIDs(context.Background(), "credential-1")
+	ids, err := client.ModeratedChannelIDs(context.Background(), "credential-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,12 +219,12 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	}))
 	defer twitch.Close()
 
-	store, err := OpenAuthStore(filepath.Join(t.TempDir(), "auth.json"), testAuthKey())
+	store, err := memory.NewAuthStore(testAuthKey())
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := store.PutCredential(authCredential{
+	if err := store.PutCredential(domain.AuthCredential{
 		ID:              "credential-reserve",
 		ClientID:        "client",
 		UserID:          "user",
@@ -233,19 +238,19 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutHandoff("handoff-reserve", authHandoffRecord{
+	if err := store.PutHandoff("handoff-reserve", domain.AuthHandoffRecord{
 		CredentialID:   "credential-reserve",
 		InstallationID: "installation",
-		DeviceHash:     hashSecret("device-secret-that-is-long-enough-000000"),
+		DeviceHash:     security.HashSecret("device-secret-that-is-long-enough-000000"),
 		AppCallbackURI: "io.ferventio.app://oauth/callback",
-		StateHash:      hashSecret("state"),
+		StateHash:      security.HashSecret("state"),
 		CreatedAt:      now,
 		ExpiresAt:      now.Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	client := newTwitchOAuthClient(Config{
+	client := New(config.Config{
 		TwitchClientID:         "client",
 		TwitchClientSecret:     "secret",
 		TwitchIDBaseURL:        twitch.URL,
@@ -256,7 +261,7 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 		AuthAccessRefreshAhead: 2 * time.Hour,
 	}, store)
 
-	credential, err := client.lease(context.Background(), "credential-reserve", false)
+	credential, err := client.Lease(context.Background(), "credential-reserve", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,4 +271,89 @@ func TestTwitchOAuthLeaseRefreshesBeforeOutageReserve(t *testing.T) {
 	if credential.AccessToken != "access-reserved" || credential.RefreshToken != "refresh-reserved" {
 		t.Fatalf("unexpected refreshed credential: %+v", credential)
 	}
+}
+
+func TestTwitchOAuthRefreshCannotResurrectRevokedCredential(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	continueRefresh := make(chan struct{})
+	twitch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			close(refreshStarted)
+			<-continueRefresh
+			writeJSON(w, http.StatusOK, map[string]any{
+				"access_token": "rotated-access", "refresh_token": "rotated-refresh", "expires_in": 3600,
+			})
+		case "/oauth2/validate":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"client_id": "client", "user_id": "user", "login": "tester", "expires_in": 3500,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer twitch.Close()
+	defer func() {
+		select {
+		case <-continueRefresh:
+		default:
+			close(continueRefresh)
+		}
+	}()
+	store, err := memory.NewAuthStore(testAuthKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	credential := domain.AuthCredential{
+		ID: "credential", ClientID: "client", UserID: "user", Login: "tester",
+		AccessToken: "access", RefreshToken: "refresh", AccessExpiresAt: now.Add(-time.Minute),
+		LastValidatedAt: now, UpdatedAt: now,
+	}
+	if err := store.PutCredential(credential); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CreateSession(credential.ID, "device", "device-secret", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{
+		cfg:   config.Config{TwitchClientID: "client", TwitchIDBaseURL: twitch.URL},
+		store: store,
+		http:  twitch.Client(),
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.Lease(context.Background(), credential.ID, false)
+		result <- err
+	}()
+	select {
+	case <-refreshStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+	if _, err := store.RevokeInstallation("device", "device-secret"); err != nil {
+		t.Fatal(err)
+	}
+	close(continueRefresh)
+	select {
+	case err := <-result:
+		if !errors.Is(err, domain.ErrAuthNotFound) {
+			t.Fatalf("late refresh must fail: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not finish")
+	}
+	if _, err := store.GetCredential(credential.ID); !errors.Is(err, domain.ErrAuthNotFound) {
+		t.Fatalf("revoked credential was recreated: %v", err)
+	}
+}
+
+func testAuthKey() string {
+	return base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
 }

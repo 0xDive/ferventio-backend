@@ -76,14 +76,6 @@ type AuthHandoffRecord struct {
 	ExpiresAt      time.Time `json:"expiresAt"`
 }
 
-type AuthDiskState struct {
-	Version     int                             `json:"version"`
-	Credentials map[string]AuthCredentialRecord `json:"credentials"`
-	Sessions    map[string]AuthSessionRecord    `json:"sessions"`
-	Pending     map[string]PendingAuthRecord    `json:"pending"`
-	Handoffs    map[string]AuthHandoffRecord    `json:"handoffs"`
-}
-
 type AccountRevocationTargets struct {
 	InstallationIDs []string
 	Credentials     []AuthCredential
