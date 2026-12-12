@@ -2,7 +2,7 @@
 
 Ferventio Backend is the Go service used by the Ferventio Android and iOS clients for Twitch OAuth, EventSub processing, push delivery and settings sync.
 
-> **Beta:** `0.0.1` is intended for controlled testing. Back up PostgreSQL and expect configuration or API changes before `1.0.0`.
+> **Beta:** `0.0.2` is intended for controlled testing. Back up PostgreSQL and expect configuration or API changes before `1.0.0`.
 
 The mobile clients live in [`0xDive/ferventio-android`](https://github.com/0xDive/ferventio-android) and [`0xDive/ferventio-ios`](https://github.com/0xDive/ferventio-ios).
 
