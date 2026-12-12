@@ -1,0 +1,70 @@
+{{- $ru := eq . "ru" -}}
+<!doctype html>
+<html lang="{{.}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{if $ru}}Политика конфиденциальности{{else}}Privacy policy{{end}} · Ferventio</title>
+<link rel="alternate" hreflang="ru" href="/privacy">
+<link rel="alternate" hreflang="en" href="/privacy/en">
+<style>
+:root{--bg:#faf9ff;--ink:#191826;--body:#484659;--accent:#5534b8;--line:#dedced}
+@media(prefers-color-scheme:dark){:root{--bg:#0e0e16;--ink:#f4f2ff;--body:#c6c3d7;--accent:#b9aaff;--line:#302f41}}
+*{box-sizing:border-box}
+body{margin:auto;max-width:49rem;padding:0 clamp(1.25rem,5vw,3rem) 4rem;background:var(--bg);color:var(--body);font:1.04rem/1.65 system-ui,sans-serif;overflow-wrap:anywhere}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+header{padding:1.35rem 0;border-bottom:1px solid var(--line);font-size:.94rem}
+strong,h1,h2{color:var(--ink);line-height:1.16}
+strong{font-size:1.3rem;letter-spacing:-.04em}
+a{color:var(--accent);text-underline-offset:.2em}
+a:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+h1{font-size:clamp(1.8rem,6vw,3.2rem);letter-spacing:-.04em;margin:1.3em 0 .4em;hyphens:auto}
+h2{font-size:1.25rem;margin:2.1rem 0 .5rem}
+p{margin:.65rem 0}
+time{font-size:.9rem}
+footer{border-top:1px solid var(--line);padding-top:1.5rem;margin-top:2.5rem}
+</style>
+</head>
+<body>
+<header><strong>Ferventio</strong>
+{{if $ru}}<a href="/privacy/en" hreflang="en" lang="en">English</a>{{else}}<a href="/privacy" hreflang="ru" lang="ru">Русский</a>{{end}}
+</header>
+<main>
+{{if $ru}}
+<h1>Политика конфиденциальности</h1>
+<time datetime="2026-12-12">Обновлено 12 декабря 2026 года</time>
+<p>Эта политика описывает работу Ferventio для Android и iOS и сервиса ferventio.godive.dev. Публичные чаты Twitch можно читать без входа. Для отправки сообщений и модерации нужен аккаунт Twitch.</p>
+<h2>Что остаётся на устройстве</h2>
+<p>Приложение может хранить каналы, настройки, черновики, фильтры, упоминания, изображения и историю чата. История включает текст, авторов, значки, GIF и события модерации. Срок хранения можно изменить в настройках истории. При экспорте настроек история чата и токены Twitch не включаются в файл. Файл получает выбранный вами сервис или приложение.</p>
+<h2>Вход и синхронизация</h2>
+<p>При входе через Twitch сервер связывает идентификатор установки с вашим аккаунтом, чтобы поддерживать сеанс и обновлять доступ. Данные сеанса и токен доступа защищены с помощью Keychain на iOS и Keystore на Android. Токен обновления Twitch хранится на сервере. При синхронизации сервер сохраняет версии настроек, в том числе каналы и правила фильтрации.</p>
+<h2>Чат и изображения</h2>
+<p>Для получения чата и выполнения ваших действий приложение обращается к Twitch. Для загрузки GIF, эмоутов, значков и сведений о каналах оно может обращаться к GIPHY, BetterTTV, FrankerFaceZ, 7TV, IVR.fi и их сетям доставки. Сервисы получают обычные сетевые данные, включая ваш IP-адрес. Если вы включите загрузку недавних сообщений, приложение передаст имя канала сервису recent-messages.robotty.de.</p>
+<h2>Уведомления и диагностика</h2>
+<p>Для уведомлений сервер может обрабатывать выбранные каналы, события Twitch, идентификатор установки, токен устройства и сведения о доставке. На iOS используется Apple Push Notification service (APNs), на Android — Firebase Cloud Messaging или прямое соединение с сервером. Уведомления можно отключить в системе.</p>
+<p>Сервер ведёт технические журналы запросов и действий для работы сервиса и диагностики ошибок. В версии Google Play отчёты о сбоях могут передаваться в Firebase Crashlytics. В версии FOSS такие отчёты остаются на устройстве, пока вы сами не экспортируете их.</p>
+<h2>Управление данными</h2>
+<p>Ferventio не продаёт персональные данные и не показывает рекламу. Вы можете очистить историю, выйти из аккаунта или отозвать сеансы. Отзыв всех сеансов удаляет данные авторизации, регистрации уведомлений и ожидающие отправки уведомления. Данные на устройстве нужно очистить отдельно.</p>
+<p>Чтобы запросить доступ к данным сервера, их исправление или удаление, напишите нам по адресу ниже. Не присылайте пароли или токены. При изменениях мы обновим эту страницу и дату в начале документа.</p>
+{{else}}
+<h1>Privacy policy</h1>
+<time datetime="2026-12-12">Updated December 12, 2026</time>
+<p>This policy covers Ferventio for Android and iOS and the service at ferventio.godive.dev. You can read public Twitch chats without signing in. Sending messages and moderating chat require a Twitch account.</p>
+<h2>On your device</h2>
+<p>The app may store channels, settings, drafts, filters, mentions, images and chat history. History includes messages, authors, badges, GIFs and moderation events. You can change how long messages are kept in history settings. Settings exports exclude chat history and Twitch tokens. You choose which app or provider receives the exported file.</p>
+<h2>Sign-in and sync</h2>
+<p>When you sign in with Twitch, the server links your installation ID to your account to maintain your session and renew access. Session credentials and the access token are protected using iOS Keychain or Android Keystore. The Twitch refresh token stays on the server. When you sync, the server stores versions of your preferences, including channels and filter rules.</p>
+<h2>Chat and images</h2>
+<p>The app contacts Twitch to receive chat and perform your actions. GIFs, emotes, badges and channel details may load from GIPHY, BetterTTV, FrankerFaceZ, 7TV, IVR.fi and their delivery networks. These services receive network data including your IP address. If you enable Recent Messages, the app sends the channel login to recent-messages.robotty.de.</p>
+<h2>Notifications and diagnostics</h2>
+<p>To deliver notifications, the server may process selected channels, Twitch events, installation ID, device token and delivery records. iOS uses Apple Push Notification service (APNs). Android uses Firebase Cloud Messaging or a direct server connection. You can turn notifications off in system settings.</p>
+<p>The server keeps technical request and activity logs to operate the service and diagnose errors. Google Play builds may send crash reports to Firebase Crashlytics. FOSS builds keep crash reports on your device unless you export them.</p>
+<h2>Managing your data</h2>
+<p>Ferventio does not sell personal data or display ads. You can clear history, sign out or revoke sessions. Revoking all sessions removes server authentication credentials, notification registrations and pending notifications. Clear local data separately on your device.</p>
+<p>To request access, correction or deletion of server data, contact us below. Please keep passwords and tokens out of your email. When this policy changes, we will update this page and the date above.</p>
+{{end}}
+</main>
+<footer><strong>{{if $ru}}Связаться с нами{{else}}Contact us{{end}}</strong><a href="mailto:contact@godive.dev">contact@godive.dev</a></footer>
+</body>
+</html>

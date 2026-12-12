@@ -17,6 +17,12 @@ The mobile clients live in [`0xDive/ferventio-android`](https://github.com/0xDiv
 - PostgreSQL persistence with embedded migrations
 - Structured JSON logs and liveness/readiness endpoints
 
+## Public privacy page
+
+The service embeds the Russian policy at `/privacy` and the English version at `/privacy/en`. The exact root path redirects to the Russian page. Both versions work without login, cookies, JavaScript or third-party resources. Forward these paths through the public HTTPS proxy alongside the API. Review the policy, operator details and contact for your deployment before publishing it. Changes to `internal/application/privacy.html` require rebuilding the backend.
+
+For the Compose Multiplatform iOS app in `ferventio-android/iosApp`, set `APNS_BUNDLE_ID=io.ferventio.app` and include `io.ferventio.app` in `AUTH_ALLOWED_APP_SCHEMES`. The separate native iOS project uses the bundle ID shown in the APNs example below.
+
 ## Quick start
 
 Requirements: Docker Engine with Compose v2 and GNU Make.

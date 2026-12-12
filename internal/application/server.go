@@ -129,6 +129,9 @@ func (s *Server) RunBackgroundWorkers(ctx context.Context) {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("GET /{$}", http.RedirectHandler("/privacy", http.StatusFound))
+	mux.HandleFunc("GET /privacy", privacyPolicy)
+	mux.HandleFunc("GET /privacy/en", privacyPolicy)
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.HandleFunc("GET /v1/push/vapid-public-key", s.vapidPublicKey)
