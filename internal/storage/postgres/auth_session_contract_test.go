@@ -86,6 +86,15 @@ func checkAuthSessionContract(t *testing.T, store domain.AuthRepository, install
 	if err != nil || first == "" {
 		t.Fatalf("create first session: %v", err)
 	}
+	if err := store.CheckSessionBinding(installation, secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckSessionBinding(installation, "wrong-secret"); !errors.Is(err, domain.ErrAuthDeviceMismatch) {
+		t.Fatalf("mismatched installation preflight: %v", err)
+	}
+	if err := store.CheckSessionBinding(installation+"-new", "new-secret"); err != nil {
+		t.Fatalf("fresh installation: %v", err)
+	}
 	if _, _, err := store.CreateSession(credential.ID, installation, "wrong-secret", time.Hour); !errors.Is(err, domain.ErrAuthDeviceMismatch) {
 		t.Fatalf("secret replacement: %v", err)
 	}

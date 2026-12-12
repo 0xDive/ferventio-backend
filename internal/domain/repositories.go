@@ -36,6 +36,8 @@ type AuthRepository interface {
 	PutCredential(credential AuthCredential) error
 	PutCredentialAndHandoff(credential AuthCredential, code string, record AuthHandoffRecord) error
 	CredentialForInstallation(installationID, deviceSecret string) (AuthCredential, error)
+	// CheckSessionBinding detects a restored installation ID before opening Twitch.
+	CheckSessionBinding(installationID, deviceSecret string) error
 	CreateSession(credentialID, installationID, deviceSecret string, ttl time.Duration) (string, time.Time, error)
 	ResolveSession(token, installationID, deviceSecret string, renewTTL time.Duration) (AuthSessionRecord, error)
 	SessionAccount(token, installationID, deviceSecret string) (string, bool, error)

@@ -312,6 +312,24 @@ func (s *PostgresStorage) CredentialForInstallation(installationID, deviceSecret
 	return credential, err
 }
 
+func (s *PostgresStorage) CheckSessionBinding(installationID, deviceSecret string) error {
+	ctx, cancel := databaseTimeoutContext()
+	defer cancel()
+	var hash string
+	err := s.pool.QueryRow(ctx, "SELECT device_hash FROM auth_sessions WHERE installation_id = $1 AND expires_at > $2",
+		installationID, time.Now().UTC()).Scan(&hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmtDatabase("check active installation", err)
+	}
+	if !security.EqualHash(hash, security.HashSecret(deviceSecret)) {
+		return domain.ErrAuthDeviceMismatch
+	}
+	return nil
+}
+
 func (s *PostgresStorage) CreateSession(
 	credentialID,
 	installationID,

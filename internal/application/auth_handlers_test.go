@@ -167,6 +167,20 @@ func TestServerOAuthMobileFlow(t *testing.T) {
 		t.Fatalf("unexpected Twitch validation timestamp: %v", completed.Lease.TwitchValidatedAt)
 	}
 
+	// A restored device must start a fresh login without replacing the old session.
+	restored := strings.Replace(startBody, deviceSecret, strings.Repeat("x", 48), 1)
+	conflict := httptest.NewRecorder()
+	server.startMobileAuth(conflict, httptest.NewRequest(http.MethodPost, "/v1/auth/mobile/start", strings.NewReader(restored)))
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "installation_binding_conflict") {
+		t.Fatalf("restored ID status=%d body=%s", conflict.Code, conflict.Body.String())
+	}
+	recovered := httptest.NewRecorder()
+	fresh := strings.Replace(restored, installationID, "installation-2", 1)
+	server.startMobileAuth(recovered, httptest.NewRequest(http.MethodPost, "/v1/auth/mobile/start", strings.NewReader(fresh)))
+	if recovered.Code != http.StatusCreated {
+		t.Fatalf("new ID status=%d", recovered.Code)
+	}
+
 	leaseRequest := httptest.NewRequest(http.MethodPost, "/v1/auth/token", nil)
 	leaseRequest.Header.Set("Authorization", "Bearer "+completed.SessionToken)
 	leaseRequest.Header.Set("X-Installation-ID", installationID)

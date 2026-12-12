@@ -74,6 +74,16 @@ func (s *Server) startMobileAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Detect a restored ID before the browser round trip. CreateSession still
+	// enforces the binding atomically in case another login wins the race.
+	if err := s.authStore.CheckSessionBinding(request.InstallationID, request.DeviceSecret); err != nil {
+		if errors.Is(err, domain.ErrAuthDeviceMismatch) {
+			writeError(w, http.StatusConflict, "installation_binding_conflict")
+			return
+		}
+		s.writeAuthRecordError(w, err)
+		return
+	}
 	state, err := security.RandomToken("fs1_", 32)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create OAuth state")
@@ -221,6 +231,10 @@ func (s *Server) completeMobileAuth(w http.ResponseWriter, r *http.Request) {
 		_ = s.authStore.DeleteCredentialIfUnused(handoff.CredentialID)
 		if errors.Is(err, domain.ErrAuthCapacity) {
 			writeError(w, http.StatusTooManyRequests, "too many mobile sessions")
+			return
+		}
+		if errors.Is(err, domain.ErrAuthDeviceMismatch) {
+			writeError(w, http.StatusConflict, "installation_binding_conflict")
 			return
 		}
 		s.log.Error("create mobile session", "error", err)

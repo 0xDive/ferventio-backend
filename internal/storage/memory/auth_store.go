@@ -270,6 +270,19 @@ func (s *AuthStore) CredentialForInstallation(installationID, deviceSecret strin
 	return domain.AuthCredential{}, domain.ErrAuthNotFound
 }
 
+func (s *AuthStore) CheckSessionBinding(installationID, deviceSecret string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := time.Now().UTC()
+	for _, session := range s.state.Sessions {
+		if session.InstallationID == installationID && session.ExpiresAt.After(now) &&
+			!security.EqualHash(session.DeviceHash, security.HashSecret(deviceSecret)) {
+			return domain.ErrAuthDeviceMismatch
+		}
+	}
+	return nil
+}
+
 func (s *AuthStore) CreateSession(credentialID, installationID, deviceSecret string, ttl time.Duration) (string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
