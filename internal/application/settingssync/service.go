@@ -131,6 +131,6 @@ func isSupportedSettingsBackupVersion(version int) bool {
 
 const settingsBackupFormat = "ferventio-settings-backup"
 const minimumSettingsBackupVersion = 1
-const maximumSettingsBackupVersion = 2
+const maximumSettingsBackupVersion = 3
 const maxSettingsSyncPayloadBytes = 1 << 20
 const MaxRequestBytes = maxSettingsSyncPayloadBytes + 32_768

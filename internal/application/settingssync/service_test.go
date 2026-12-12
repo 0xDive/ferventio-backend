@@ -19,7 +19,8 @@ func TestValidateSettingsSyncPayloadVersions(t *testing.T) {
 	}{
 		{name: "legacy v1", version: 1, wantVersion: 1},
 		{name: "portable v2", version: 2, wantVersion: 2},
-		{name: "future v3", version: 3, wantError: true},
+		{name: "notification preferences v3", version: 3, wantVersion: 3},
+		{name: "future v4", version: 4, wantError: true},
 		{name: "zero", version: 0, wantError: true},
 	}
 
@@ -56,7 +57,7 @@ func TestSettingsUseCaseValidationHistoryAndAudit(t *testing.T) {
 	store := memory.NewSettingsSyncStore()
 	var records []domain.AuditRecord
 	service := New(store, func(record domain.AuditRecord) { records = append(records, record) })
-	if _, err := service.Put("user", "device", 0, false, backupPayload(t, 3)); err == nil {
+	if _, err := service.Put("user", "device", 0, false, backupPayload(t, 4)); err == nil {
 		t.Fatal("unsupported backup was accepted")
 	} else {
 		var invalid *InvalidPayloadError

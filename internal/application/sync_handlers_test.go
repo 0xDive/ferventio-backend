@@ -148,6 +148,19 @@ func TestSettingsSyncHandlersRevisionConflictAndRestore(t *testing.T) {
 		t.Fatalf("restored portable v2 payload changed: got=%s want=%s", restored.Payload, payload1)
 	}
 
+	// New clients include per-channel notification preferences in format v3.
+	payload3 := validSettingsBackupPayloadVersion("0.0.6", strings.Repeat("c", 64), "DARK", 3)
+	payload3 = bytes.Replace(payload3, []byte(`"themeMode":"DARK"`), []byte(`"themeMode":"DARK","notificationPreferences":{"enabled":true,"channelOverrides":{"42":{"enabled":true,"eventOverrides":{"mention":true,"reply":false}}}}`), 1)
+	response = do(http.MethodPut, "/v1/sync/settings", settingsSyncPutBody(t, 3, false, payload3))
+	if response.Code != http.StatusOK {
+		t.Fatalf("v3 PUT status=%d body=%s", response.Code, response.Body.String())
+	}
+	response = do(http.MethodGet, "/v1/sync/settings", nil)
+	var current domain.SettingsSyncSnapshot
+	if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil || response.Code != http.StatusOK || current.Revision != 4 || !bytes.Equal(current.Payload, payload3) {
+		t.Fatalf("v3 notification preferences did not round-trip: status=%d err=%v", response.Code, err)
+	}
+
 	// A database failure is neither an empty account nor a successful history.
 	syncStore.err = errors.New("storage unavailable")
 	for _, path := range []string{"/v1/sync/settings", "/v1/sync/settings/history"} {

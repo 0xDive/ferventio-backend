@@ -19,7 +19,7 @@ func TestPrivacyPage(t *testing.T) {
 			if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/html; charset=utf-8" || w.Header().Get("Content-Language") != tc.lang {
 				t.Fatalf("unexpected response %d %v", w.Code, w.Header())
 			}
-			for _, text := range []string{tc.title, "mailto:contact@godive.dev", "GIPHY", "APNs", "Android", "iOS", "</html>"} {
+			for _, text := range []string{tc.title, "Dive", "mailto:contact@godive.dev", "GIPHY", "APNs", "Android", "iOS", "</html>"} {
 				if !strings.Contains(w.Body.String(), text) {
 					t.Errorf("missing %q", text)
 				}
