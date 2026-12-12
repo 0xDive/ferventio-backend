@@ -7,6 +7,7 @@ Notable operator-facing and API changes are recorded here.
 ## [0.0.2] - 2026-12-12
 
 - Filter moderation and AutoMod notifications by the recipient’s role in each channel. Recheck permissions before sending queued notifications.
+- Keep authorized chat subscriptions connected when Twitch denies access to a different channel.
 - Support per-channel notification preferences, temporary mutes and version 3 settings backups while retaining formats 1 and 2.
 - Preserve pending deliveries and retry failed EventSub processing across restarts.
 - Serve the Russian and English privacy policy at `/privacy` and `/privacy/en`.

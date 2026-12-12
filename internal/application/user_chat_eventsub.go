@@ -30,6 +30,7 @@ const (
 	maxUserChatMessageBytes    = 1 << 20
 )
 
+var errUserChatForbidden = errors.New("Twitch denied chat access for this channel")
 var errUserChatUnauthorized = errors.New("Twitch user chat authorization rejected")
 
 type userChatCredentialProvider interface {
@@ -387,18 +388,21 @@ func (m *userChatEventSubManager) serveConnection(
 			welcomed = true
 			if resubscribe {
 				_ = connection.SetReadDeadline(time.Now().Add(2 * time.Minute))
-				if err := m.createChatSubscriptions(
+				active, err := m.createChatSubscriptions(
 					ctx,
 					credential.AccessToken,
 					userID,
 					message.Payload.Session.ID,
 					channels,
-				); err != nil {
+				)
+				if err != nil {
 					return "", err
 				}
 				_ = connection.SetReadDeadline(time.Now().Add(time.Duration(keepalive+10) * time.Second))
+				m.log.Info("user chat EventSub connected", "user_id", userID, "channels", active, "denied", len(channels)-active)
+			} else {
+				m.log.Info("user chat EventSub resumed", "user_id", userID)
 			}
-			m.log.Info("user chat EventSub connected", "user_id", userID, "channels", len(channels))
 		case "session_keepalive":
 			if !welcomed {
 				return "", errors.New("user chat EventSub keepalive before welcome")
@@ -439,21 +443,20 @@ func (m *userChatEventSubManager) createChatSubscriptions(
 	userID string,
 	sessionID string,
 	channels []string,
-) error {
+) (int, error) {
 	if len(channels) == 0 {
-		return nil
+		return 0, nil
 	}
+	// Attach a subscription promptly. A channel-specific denial must not
+	// discard other successful subscriptions on the same connection.
+	denied := 0
 	if err := m.createChatSubscription(ctx, accessToken, userID, sessionID, channels[0]); err != nil {
-		return err
+		if !errors.Is(err, errUserChatForbidden) {
+			return 0, err
+		}
+		denied++
 	}
-	if len(channels) == 1 {
-		return nil
-	}
-
-	workerCount := 4
-	if len(channels)-1 < workerCount {
-		workerCount = len(channels) - 1
-	}
+	workerCount := min(4, len(channels)-1)
 	jobs := make(chan string)
 	errorsChannel := make(chan error, len(channels)-1)
 	var workers sync.WaitGroup
@@ -476,9 +479,19 @@ func (m *userChatEventSubManager) createChatSubscriptions(
 	close(errorsChannel)
 	var failures []error
 	for err := range errorsChannel {
-		failures = append(failures, err)
+		if errors.Is(err, errUserChatForbidden) {
+			denied++
+		} else {
+			failures = append(failures, err)
+		}
 	}
-	return errors.Join(failures...)
+	if len(failures) > 0 {
+		return 0, errors.Join(failures...)
+	}
+	if denied == len(channels) {
+		return 0, errUserChatForbidden
+	}
+	return len(channels) - denied, nil
 }
 
 func (m *userChatEventSubManager) createChatSubscription(
@@ -519,6 +532,9 @@ func (m *userChatEventSubManager) createChatSubscription(
 	body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if response.StatusCode == http.StatusUnauthorized {
 		return errUserChatUnauthorized
+	}
+	if response.StatusCode == http.StatusForbidden {
+		return errUserChatForbidden
 	}
 	if response.StatusCode == http.StatusConflict {
 		return nil

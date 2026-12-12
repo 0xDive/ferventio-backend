@@ -2,6 +2,7 @@ package application
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -188,5 +189,50 @@ func TestUserChatSessionSignatureIsStable(t *testing.T) {
 	}
 	if strings.TrimSpace(userChatSessionSignature(left)) == "" {
 		t.Fatal("empty signature")
+	}
+}
+
+func TestChatSubscriptionsKeepAuthorizedChannels(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req userChatSubscriptionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch req.Condition["broadcaster_user_id"] {
+		case "denied":
+			w.WriteHeader(http.StatusForbidden)
+		case "expired":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer server.Close()
+	manager := newUserChatEventSubManager(config.Config{TwitchClientID: "test", TwitchHelixBaseURL: server.URL}, nil, nil, nil, slog.Default())
+	for _, tc := range []struct {
+		name     string
+		channels []string
+		active   int
+		wantErr  error
+	}{
+		{"first denied", []string{"denied", "ok", "other"}, 2, nil},
+		{"later denied", []string{"ok", "denied", "other"}, 2, nil},
+		{"all denied", []string{"denied"}, 0, errUserChatForbidden},
+		{"expired", []string{"ok", "expired"}, 0, errUserChatUnauthorized},
+		{"single", []string{"ok"}, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			active, err := manager.createChatSubscriptions(t.Context(), "test", "user", "session", tc.channels)
+			if active != tc.active || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("active=%d err=%v", active, err)
+			}
+		})
+	}
+	if _, err := manager.createChatSubscriptions(t.Context(), "test", "user", "session", []string{"ok", "unavailable"}); err == nil {
+		t.Fatal("temporary service failure must be retried")
 	}
 }

@@ -24,7 +24,7 @@ func TestPrivacyPage(t *testing.T) {
 					t.Errorf("missing %q", text)
 				}
 			}
-			if w.Header().Get("Set-Cookie") != "" || strings.Contains(w.Body.String(), "<script") {
+			if !strings.Contains(w.Header().Get("Cache-Control"), "no-transform") || w.Header().Get("Set-Cookie") != "" || strings.Contains(w.Body.String(), "<script") {
 				t.Error("policy must work without scripts or cookies")
 			}
 			head := httptest.NewRecorder()
