@@ -50,7 +50,7 @@ func (r Registration) AuthorizedEventSubChannel(subscriptionType, channelID stri
 	}
 	switch subscriptionType {
 	case "automod.message.hold", "channel.moderate", "channel.ban":
-		return r.UserID != "" && slices.Contains(r.ModeratorChannelIDs, channelID)
+		return strings.TrimSpace(r.UserID) != "" && (r.UserID == channelID || slices.Contains(r.ModeratorChannelIDs, channelID))
 	case "channel.channel_points_custom_reward_redemption.add", "channel.subscribe",
 		"channel.subscription.message", "channel.subscription.gift":
 		return r.UserID == channelID
@@ -59,4 +59,13 @@ func (r Registration) AuthorizedEventSubChannel(subscriptionType, channelID stri
 		// acquire privileged broadcaster/moderator access merely by routing.
 		return true
 	}
+}
+
+// IsModeration reports whether a queued payload needs a fresh role check.
+func (n Notification) IsModeration() bool {
+	switch n.Type {
+	case "automod_hold", "moderation_action", "ban", "timeout":
+		return true
+	}
+	return n.Destination == "moderation"
 }

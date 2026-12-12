@@ -150,6 +150,23 @@ func (d *Dispatcher) Flush(installationID string) {
 	for _, record := range records {
 		payload := record.Notification
 		payload.EventID = record.EventID
+		// A queued retry may outlive a channel subscription or moderator role.
+		if payload.IsModeration() {
+			registration, err = d.registrations.Get(installationID)
+			if err != nil {
+				d.log.Warn("reload moderation recipient", "installation", installationID, "error", err)
+				return
+			}
+			now := time.Now().UTC()
+			if !registration.AuthorizedEventSubChannel("channel.moderate", payload.ChannelID) ||
+				!registration.AllowsNotificationRule(payload.Type, payload.ChannelID, now) {
+				if err := d.queue.Ack(installationID, record.EventID, now); err != nil {
+					d.log.Warn("discard ineligible moderation push", "event_id", record.EventID, "error", err)
+					return
+				}
+				continue
+			}
+		}
 		if registration.Provider == "embedded_socket" {
 			err = d.sendSocket(installationID, payload)
 			if err != nil {

@@ -262,3 +262,47 @@ func TestProviderAckWriteFailureDoesNotClaimSuccess(t *testing.T) {
 		t.Fatalf("failed ACK not preserved or logged: %+v err=%v logs=%s", records, err, logs.String())
 	}
 }
+
+func TestQueuedModerationChecksLatestRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		update    func(*domain.Registration)
+		wantCalls int
+	}{
+		{"retained", func(r *domain.Registration) {}, 2},
+		{"revoked", func(r *domain.Registration) { r.ModeratorChannelIDs = []string{"b"} }, 1},
+		{"left", func(r *domain.Registration) { r.ChannelIDs = nil }, 1},
+		{"disabled", func(r *domain.Registration) { r.NotificationRules = []string{"reply"} }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := memory.NewRegistrationStore()
+			r := domain.Registration{InstallationID: "device", DeviceSecret: "secret", Provider: "apns", Platform: "ios", UserID: "m", ChannelIDs: []string{"a"}, ModeratorChannelIDs: []string{"a"}}
+			if err := store.Upsert(r); err != nil {
+				t.Fatal(err)
+			}
+			d := memory.NewDeliveryStore()
+			sender := &retryTestSender{}
+			dispatcher := New(store, d, sender, nil, func(domain.AuditRecord) {}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			now := time.Now().UTC()
+			for i, kind := range []string{"moderation_action", "reply"} {
+				_, _, err := d.Enqueue(domain.DeliveryRecord{ID: kind, EventID: kind, InstallationID: r.InstallationID, Status: domain.DeliveryStatusPending,
+					Notification: domain.Notification{Type: kind, ChannelID: "a", Body: "example"}, CreatedAt: now.Add(time.Duration(i) * time.Millisecond), AvailableAt: now, ExpiresAt: now.Add(time.Hour)})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.update(&r)
+			if err := store.Upsert(r); err != nil {
+				t.Fatal(err)
+			}
+			dispatcher.Flush(r.InstallationID)
+			dispatcher.Flush(r.InstallationID)
+			if sender.calls != tc.wantCalls {
+				t.Fatalf("got %d sends, want %d", sender.calls, tc.wantCalls)
+			}
+			if pending, err := d.PendingForInstallation(r.InstallationID, 10, time.Now().UTC()); err != nil || len(pending) != 0 {
+				t.Fatal("queue still contains suppressed records")
+			}
+		})
+	}
+}
